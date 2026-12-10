@@ -796,17 +796,34 @@ fn add_element_attributes(node: &mut SceneNode, legacy: &LegacyNode, ctx: &mut C
         "form" => {
             if let Some(action) = legacy.attributes.get("action") {
                 append_property(node, PropertyKey::Action, PropertyValue::String(action.clone()), BindingMode::Literal);
+            } else {
+                ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
+                    "form action is absent; the HTML default submits to the current document URL");
             }
-            if let Some(method) = legacy.attributes.get("method") {
-                append_property(node, PropertyKey::FormMethod, PropertyValue::String(method.to_ascii_lowercase()), BindingMode::Literal);
+            let method = legacy.attributes.get("method").map(|value| value.to_ascii_lowercase())
+                .unwrap_or_else(|| "get".into());
+            if method == "get" || method == "post" {
+                append_property(node, PropertyKey::FormMethod, PropertyValue::String(method), BindingMode::Literal);
+            } else {
+                ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
+                    "UI-AI form supports only GET and POST submission methods");
             }
         }
         "input" | "textarea" | "select" => {
             if let Some(name) = legacy.attributes.get("name") {
                 append_property(node, PropertyKey::Name, PropertyValue::String(name.clone()), BindingMode::Literal);
             }
-            if let Some(kind) = legacy.attributes.get("type") {
-                append_property(node, PropertyKey::InputKind, PropertyValue::String(kind.clone()), BindingMode::Literal);
+            let kind = legacy.attributes.get("type").map(|value| value.to_ascii_lowercase())
+                .unwrap_or_else(|| "text".into());
+            if ["text", "email", "password", "number", "checkbox"].contains(&kind.as_str()) {
+                append_property(node, PropertyKey::InputKind, PropertyValue::String(kind), BindingMode::Literal);
+            } else {
+                ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
+                    format!("input type '{kind}' is not supported by the UI-AI input primitive"));
+            }
+            if legacy.tag.eq_ignore_ascii_case("select") {
+                ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
+                    "select options, selected value and keyboard semantics must remain in Blink");
             }
             if let Some(placeholder) = legacy.attributes.get("placeholder") {
                 append_property(node, PropertyKey::Placeholder, PropertyValue::String(placeholder.clone()), BindingMode::Literal);
@@ -827,6 +844,9 @@ fn add_element_attributes(node: &mut SceneNode, legacy: &LegacyNode, ctx: &mut C
         "button" => {
             if let Some(action) = legacy.attributes.get("data-action") {
                 append_property(node, PropertyKey::Action, PropertyValue::String(action.clone()), BindingMode::Literal);
+            } else {
+                ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
+                    "native button submit / click behavior is not represented without an explicit action binding");
             }
             if legacy.attributes.contains_key("disabled") {
                 append_property(node, PropertyKey::Disabled, PropertyValue::F32(1.0), BindingMode::Literal);
@@ -835,12 +855,18 @@ fn add_element_attributes(node: &mut SceneNode, legacy: &LegacyNode, ctx: &mut C
         "a" => {
             if let Some(href) = legacy.attributes.get("href") {
                 append_property(node, PropertyKey::Action, PropertyValue::String(href.clone()), BindingMode::Literal);
+            } else {
+                ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
+                    "anchor has no href or action target");
             }
         }
         "path" => {
             if let Some(d) = legacy.attributes.get("d") {
                 node.payload = Some(d.clone());
                 append_property(node, PropertyKey::PathData, PropertyValue::String(d.clone()), BindingMode::Literal);
+            } else {
+                ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
+                    "SVG path has no path data");
             }
             for (name, key) in [("fill", PropertyKey::Background), ("stroke", PropertyKey::Color)] {
                 if let Some(value) = legacy.attributes.get(name) {
