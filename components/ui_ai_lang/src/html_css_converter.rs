@@ -456,6 +456,7 @@ fn css_property(name: &str, value: &str) -> Option<(PropertyKey, PropertyValue)>
             (key, PropertyValue::Rgba(parse_color(value)?))
         }
         "border-radius" => (PropertyKey::Radius, PropertyValue::F32(number()?)),
+        "object-fit" => (PropertyKey::Fit, PropertyValue::String(value.to_owned())),
         "opacity" => {
             let parsed = parse_number(value)?;
             if !(0.0..=1.0).contains(&parsed) { return None; }
@@ -1246,7 +1247,7 @@ fn report_unsupported(index: &StylesheetIndex, ctx: &mut ConversionContext<'_>) 
         let severity = match construct.construct.as_str() {
             "float" | ":has()" | "@container" | "Shadow-DOM" | "dynamic ::before" |
             "@keyframes" | "@keyframes complex" | "dynamic-state-selectors" |
-            "computed-style-only-snapshot" => IssueSeverity::ForceDeopt,
+            "computed-style-only-snapshot" | "text-shaping-not-exported" => IssueSeverity::ForceDeopt,
             _ => IssueSeverity::Approx,
         };
         ctx.issue(&construct.selector, severity, format!("{}: {}", construct.construct, construct.detail));
