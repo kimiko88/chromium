@@ -9,6 +9,7 @@ rust_static_library("ui_ai_lang") {
   edition = "2024"
   build_native_rust_unit_tests = true
   sources = [
+    "src/blink_wire.rs",
     "src/html_css_converter.rs",
     "src/hybrid_scene.rs",
     "src/layout.rs",
