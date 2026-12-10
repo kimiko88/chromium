@@ -8,6 +8,7 @@
 //! DOM parsing, stylesheet loading and CSS matching are intentionally delegated
 //! to Blink; this crate consumes snapshots exported by Chromium's style engine.
 
+pub mod blink_wire;
 pub mod html_css_converter;
 pub mod hybrid_scene;
 pub mod layout;
