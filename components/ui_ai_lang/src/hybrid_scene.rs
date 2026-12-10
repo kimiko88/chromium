@@ -219,22 +219,12 @@ impl<'a> HybridScene<'a> {
         let mut found = false;
         let mut layout_change = false;
         for property in self.base.properties() {
-            if matches!(property.value,
-                PropertyValueView::SignalRef(signal_index) if signal_index == index) ||
+            if matches!(&property.value,
+                PropertyValueView::SignalRef(signal_index) if *signal_index == index) ||
                 matches!(&property.value,
                     PropertyValueView::Conditional { signal: signal_index, .. } if *signal_index == index) {
                 found = true;
                 layout_change |= !compositor_only_property(property.key);
-            }
-        }
-        for slot in &self.overlays.slots {
-            if let Some(node) = &slot.value {
-                for property in &node.node.props {
-                    if property.binding == BindingMode::Signal(index) {
-                        found = true;
-                        layout_change |= !compositor_only_property(property.key);
-                    }
-                }
             }
         }
         self.base_signal_overrides.insert(index, value);
@@ -314,6 +304,14 @@ impl<'a> HybridScene<'a> {
     }
 
     pub fn set_patch(&mut self, base_index: usize, patch: PatchAction) -> Result<(), HybridError> {
+        self.set_patch_with_invalidation(base_index, patch).map(|_| ())
+    }
+
+    pub fn set_patch_with_invalidation(
+        &mut self,
+        base_index: usize,
+        patch: PatchAction,
+    ) -> Result<SceneInvalidation, HybridError> {
         if self.base.node(base_index).is_none() {
             return Err(HybridError::BaseNodeOutOfRange(base_index));
         }
@@ -326,7 +324,7 @@ impl<'a> HybridScene<'a> {
             }
         }
         self.patches.insert(base_index, patch);
-        Ok(())
+        Ok(SceneInvalidation::Layout)
     }
 
     pub fn clear_patch(&mut self, base_index: usize) -> bool {
@@ -566,6 +564,52 @@ mod tests {
         assert_eq!(first.slot, second.slot);
         assert_ne!(first.generation, second.generation);
         assert!(matches!(scene.overlay(first), Err(HybridError::StaleOverlayId(_))));
+    }
+
+    #[test]
+    fn base_boolean_signal_classifies_compositor_only_style() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.props.push(Property::literal(PropertyKey::Opacity, PropertyValue::F32(1.0)));
+        root.props.push(Property {
+            key: PropertyKey::Opacity,
+            value: PropertyValue::F32(0.5),
+            binding: BindingMode::Signal(0),
+        });
+        let mut document = ResolvedDocument::new(root);
+        document.signals.push(Signal {
+            kind: crate::SignalKind::Bool, easing: crate::EasingFunction::Linear,
+            source_signal: 0, params: [0.0; 3], current_value: 0.0, string_value: None,
+        });
+        let bytes = write_sgbin(&document).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let mut scene = HybridScene::new(view);
+        assert_eq!(
+            scene.set_signal_value_with_invalidation(0, 1.0).expect("signal update"),
+            SceneInvalidation::CompositorOnly
+        );
+    }
+
+    #[test]
+    fn base_signal_that_changes_width_requires_layout() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.props.push(Property::literal(PropertyKey::Width, PropertyValue::F32(40.0)));
+        root.props.push(Property {
+            key: PropertyKey::Width,
+            value: PropertyValue::F32(80.0),
+            binding: BindingMode::Signal(0),
+        });
+        let mut document = ResolvedDocument::new(root);
+        document.signals.push(Signal {
+            kind: crate::SignalKind::Bool, easing: crate::EasingFunction::Linear,
+            source_signal: 0, params: [0.0; 3], current_value: 0.0, string_value: None,
+        });
+        let bytes = write_sgbin(&document).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let mut scene = HybridScene::new(view);
+        assert_eq!(
+            scene.set_signal_value_with_invalidation(0, 1.0).expect("signal update"),
+            SceneInvalidation::Layout
+        );
     }
 
     #[test]
