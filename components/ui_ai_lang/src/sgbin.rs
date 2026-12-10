@@ -9,6 +9,8 @@
 //! The byte buffer remains borrowed for the lifetime of the view. Small index
 //! vectors are materialized to make preorder traversal and child lookup O(1).
 
+use std::collections::HashMap;
+
 use crate::NodeKind;
 
 const HEADER_BYTES: usize = 32;
@@ -39,6 +41,7 @@ pub enum SgbinParseError {
     InvalidPropertyRange,
     InvalidSubtreeSize,
     InvalidChildCount,
+    InvalidThemeToken(u32),
 }
 
 fn slice(bytes: &[u8], start: usize, len: usize) -> Result<&[u8], SgbinParseError> {
@@ -56,6 +59,58 @@ fn u64_at(bytes: &[u8], offset: usize) -> Result<u64, SgbinParseError> {
 }
 fn f32_at(bytes: &[u8], offset: usize) -> Result<f32, SgbinParseError> {
     Ok(f32::from_bits(u32_at(bytes, offset)?))
+}
+fn decode_hex(value: &str) -> Option<Vec<u8>> {
+    if value.len() % 2 != 0 { return None; }
+    let mut output = Vec::with_capacity(value.len() / 2);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let digit = |byte: u8| match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        };
+        output.push((digit(pair[0])? << 4) | digit(pair[1])?);
+    }
+    Some(output)
+}
+fn parse_theme_descriptor<'a>(
+    descriptor: &'a str,
+    strings: &[&'a str],
+    pool_index: u32,
+) -> Result<PropertyValueView<'a>, SgbinParseError> {
+    let prefix = "\u{1f}UIAI_THEME_V1|";
+    let rest = descriptor.strip_prefix(prefix).ok_or(SgbinParseError::InvalidThemeToken(pool_index))?;
+    let fields: Vec<&str> = rest.split('|').collect();
+    if fields.len() != 4 { return Err(SgbinParseError::InvalidThemeToken(pool_index)); }
+    let namespace = fields[0].parse::<u8>().map_err(|_| SgbinParseError::InvalidThemeToken(pool_index))?;
+    if !(1..=6).contains(&namespace) { return Err(SgbinParseError::InvalidThemeToken(pool_index)); }
+    let name = decode_hex(fields[1]).ok_or(SgbinParseError::InvalidThemeToken(pool_index))?;
+    std::str::from_utf8(&name).map_err(|_| SgbinParseError::InvalidThemeToken(pool_index))?;
+    let tag = fields[2].parse::<u16>().map_err(|_| SgbinParseError::InvalidThemeToken(pool_index))?;
+    let payload_vec = decode_hex(fields[3]).ok_or(SgbinParseError::InvalidThemeToken(pool_index))?;
+    let payload: [u8; 8] = payload_vec.try_into().map_err(|_| SgbinParseError::InvalidThemeToken(pool_index))?;
+    let u32_value = u32::from_le_bytes(payload[..4].try_into().map_err(|_| SgbinParseError::InvalidThemeToken(pool_index))?);
+    Ok(match tag {
+        1 => {
+            let value = f32::from_bits(u32_value);
+            if !value.is_finite() { return Err(SgbinParseError::InvalidThemeToken(pool_index)); }
+            PropertyValueView::F32(value)
+        }
+        4 => PropertyValueView::Rgba(u32_value),
+        5 => {
+            let first = f32::from_bits(u32_value);
+            let second = f32::from_bits(u32::from_le_bytes(payload[4..8].try_into().map_err(|_| SgbinParseError::InvalidThemeToken(pool_index))?));
+            if !first.is_finite() || !second.is_finite() {
+                return Err(SgbinParseError::InvalidThemeToken(pool_index));
+            }
+            PropertyValueView::DimPair(first, second)
+        }
+        7 => PropertyValueView::TokenRef(u32_value),
+        8 => PropertyValueView::StringRef(*strings.get(u32_value as usize)
+            .ok_or(SgbinParseError::InvalidStringIndex(u32_value))?),
+        _ => return Err(SgbinParseError::InvalidValueTag(tag)),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +156,7 @@ pub struct SceneGraphView<'a> {
     properties: Vec<PropertyView<'a>>,
     signals: Vec<SignalView>,
     strings: Vec<&'a str>,
+    theme_values: HashMap<u32, PropertyValueView<'a>>,
 }
 
 impl<'a> SceneGraphView<'a> {
@@ -142,6 +198,15 @@ impl<'a> SceneGraphView<'a> {
             }
             let value = std::str::from_utf8(slice(bytes, absolute, len)?).map_err(|_| SgbinParseError::InvalidUtf8)?;
             strings.push(value);
+        }
+
+        let mut theme_values = HashMap::new();
+        for (pool_index, descriptor) in strings.iter().enumerate() {
+            if descriptor.starts_with("\u{1f}UIAI_THEME_V1|") {
+                let index = u32::try_from(pool_index).map_err(|_| SgbinParseError::InvalidThemeToken(u32::MAX))?;
+                let value = parse_theme_descriptor(descriptor, &strings, index)?;
+                theme_values.insert(index, value);
+            }
         }
 
         // Table counts are derived from adjacent header offsets; no hidden count field exists.
@@ -247,7 +312,7 @@ impl<'a> SceneGraphView<'a> {
             nodes.push(NodeView { kind, flags, prop_start, prop_count, children, subtree_bytes, payload, signal_bind_idx });
         }
 
-        Ok(Self { bytes, nodes, properties: raw_props, signals, strings })
+        Ok(Self { bytes, nodes, properties: raw_props, signals, strings, theme_values })
     }
 
     pub fn bytes(&self) -> &'a [u8] { self.bytes }
@@ -262,6 +327,11 @@ impl<'a> SceneGraphView<'a> {
     }
     pub fn signals(&self) -> &[SignalView] { &self.signals }
     pub fn strings(&self) -> &[&'a str] { &self.strings }
+
+    /// Resolve a TokenRef payload (which is a StringPool index) to its typed value.
+    pub fn resolve_theme_token(&self, pool_index: u32) -> Option<PropertyValueView<'a>> {
+        self.theme_values.get(&pool_index).cloned()
+    }
 
     /// Reserved StringPool records carrying the SGBIN v1 theme extension.
     /// Each descriptor has the form: US + UIAI_THEME_V1|namespace|name_hex|tag|payload_hex.
