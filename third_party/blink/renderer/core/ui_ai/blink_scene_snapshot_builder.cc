@@ -138,14 +138,44 @@ bool AppendNode(const Node& node,
   if (!is_text && !is_element)
     return true;  // Comments and non-rendered DOM metadata have no scene node.
 
-  ++writer.node_count;
-
   std::string tag;
   std::string text;
   std::vector<std::pair<std::string, std::string>> attributes;
   std::vector<std::pair<std::string, std::string>> declarations;
   std::vector<const Node*> children;
   uint8_t flags = 0;
+
+  if (is_text) {
+    tag = "#text";
+    text = ToUtf8(node.textContent());
+  } else {
+    const Element& element = To<Element>(node);
+    tag = element.localName().Utf8();
+    if (element.GetShadowRoot())
+      flags |= 0b0000'0001;
+
+    for (const char* name : kAttributes) {
+      const AtomicString& value = element.getAttribute(AtomicString(name));
+      if (!value.IsNull())
+        attributes.emplace_back(name, value.Utf8());
+    }
+
+    Persistent<CSSComputedStyleDeclaration> computed =
+        MakeGarbageCollected<CSSComputedStyleDeclaration>(
+            const_cast<Element*>(&element));
+    CSSStyleDeclaration* style = computed.Get();
+    for (const char* property_name : kComputedProperties) {
+      std::string value = ComputedCssValue(*style, property_name);
+      if (!value.empty())
+        declarations.emplace_back(property_name, std::move(value));
+    }
+
+    for (Node* child = node.firstChild(); child; child = child->nextSibling()) {
+      if (child->IsElementNode() || child->IsTextNode())
+        children.push_back(child);
+    }
+  }
+
   float intrinsic_width = 0.0f;
   float intrinsic_height = 0.0f;
   const bool has_intrinsic = ReadIntrinsicBounds(
@@ -157,6 +187,14 @@ bool AppendNode(const Node& node,
   if (has_intrinsic)
     flags |= 0b0000'0010;
 
+  if (attributes.size() > std::numeric_limits<uint16_t>::max() ||
+      declarations.size() > std::numeric_limits<uint16_t>::max() ||
+      children.size() > std::numeric_limits<uint16_t>::max()) {
+    writer.failed = true;
+    return false;
+  }
+
+  ++writer.node_count;
   writer.U8(is_text ? 2 : 1);
   writer.U8(flags);
   writer.U16(static_cast<uint16_t>(attributes.size()));
