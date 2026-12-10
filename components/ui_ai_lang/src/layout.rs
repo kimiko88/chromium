@@ -260,13 +260,17 @@ pub(crate) fn compute_layout_nodes(
     // Pass 2: sizes up, then child-local placement by the parent.
     let mut sizes = vec![(0.0f32, 0.0f32); nodes.len()];
     let mut boxes = vec![LayoutBox { node_index: 0, x: 0.0, y: 0.0, width: 0.0, height: 0.0 }; nodes.len()];
+
     for index in (0..nodes.len()).rev() {
         let node = &nodes[index];
         let (pad_top, pad_right, pad_bottom, pad_left) = padding(node);
-        let spacing = gap(node);
         let children = &node.children;
         let row = is_row(node);
         let column = is_column(node);
+        let is_grid = node.kind == NodeKind::Grid;
+        let is_stack = node.kind == NodeKind::Stack;
+        let is_pin = node.kind == NodeKind::Pin;
+        let spacing = gap(node, row);
         let (child_w_sum, child_h_sum, max_child_w, max_child_h) = children.iter().fold(
             (0.0f32, 0.0f32, 0.0f32, 0.0f32),
             |(sum_w, sum_h, max_w, max_h), child| {
@@ -274,23 +278,60 @@ pub(crate) fn compute_layout_nodes(
                 (sum_w + w, sum_h + h, max_w.max(w), max_h.max(h))
             },
         );
-        let gaps = spacing * children.len().saturating_sub(1) as f32;
-        let intrinsic_w = number(node, PropertyKey::IntrinsicWidth).unwrap_or(0.0);
-        let intrinsic_h = number(node, PropertyKey::IntrinsicHeight).unwrap_or(0.0);
         let horizontal_padding = pad_left + pad_right;
         let vertical_padding = pad_top + pad_bottom;
-        let natural_w = if row { child_w_sum + gaps + horizontal_padding }
-            else if column { max_child_w + horizontal_padding }
-            else { intrinsic_w.max(max_child_w) + horizontal_padding };
-        let natural_h = if row { max_child_h + vertical_padding }
-            else if column { child_h_sum + gaps + vertical_padding }
-            else { intrinsic_h.max(max_child_h) + vertical_padding };
+        let intrinsic_w = number(node, PropertyKey::IntrinsicWidth).unwrap_or(0.0);
+        let intrinsic_h = number(node, PropertyKey::IntrinsicHeight).unwrap_or(0.0);
 
-        let min_w = number(node, PropertyKey::MinWidth).unwrap_or(constraints[index].min_w).max(constraints[index].min_w);
-        let max_w = number(node, PropertyKey::MaxWidth).unwrap_or(constraints[index].max_w).min(constraints[index].max_w);
-        let min_h = number(node, PropertyKey::MinHeight).unwrap_or(constraints[index].min_h).max(constraints[index].min_h);
-        let max_h = number(node, PropertyKey::MaxHeight).unwrap_or(constraints[index].max_h).min(constraints[index].max_h);
-        if [natural_w, natural_h, min_w, max_w, min_h, max_h].iter().any(|v| !v.is_finite()) ||
+        let grid_columns = if is_grid { grid_column_count(node, children.len()) } else { 1 };
+        let grid_rows = if is_grid { grid_row_count(node, children.len(), grid_columns) } else { 1 };
+        let grid_column_gap = number(node, PropertyKey::ColumnGap)
+            .or_else(|| number(node, PropertyKey::Gap)).unwrap_or(0.0).max(0.0);
+        let grid_row_gap = number(node, PropertyKey::RowGap)
+            .or_else(|| number(node, PropertyKey::Gap)).unwrap_or(0.0).max(0.0);
+        let mut grid_column_sizes = vec![0.0f32; grid_columns];
+        let mut grid_row_sizes = vec![0.0f32; grid_rows];
+        if is_grid {
+            for (position, child) in children.iter().enumerate() {
+                let (child_width, child_height) = sizes[*child];
+                let column_index = position % grid_columns;
+                let row_index = (position / grid_columns).min(grid_rows - 1);
+                grid_column_sizes[column_index] = grid_column_sizes[column_index].max(child_width);
+                grid_row_sizes[row_index] = grid_row_sizes[row_index].max(child_height);
+            }
+        }
+        let grid_intrinsic_width = grid_column_sizes.iter().sum::<f32>()
+            + grid_column_gap * grid_columns.saturating_sub(1) as f32;
+        let grid_intrinsic_height = grid_row_sizes.iter().sum::<f32>()
+            + grid_row_gap * grid_rows.saturating_sub(1) as f32;
+        let natural_w = if row {
+            child_w_sum + spacing * children.len().saturating_sub(1) as f32 + horizontal_padding
+        } else if column {
+            max_child_w + horizontal_padding
+        } else if is_grid {
+            grid_intrinsic_width + horizontal_padding
+        } else {
+            intrinsic_w.max(max_child_w) + horizontal_padding
+        };
+        let natural_h = if row {
+            max_child_h + vertical_padding
+        } else if column {
+            child_h_sum + spacing * children.len().saturating_sub(1) as f32 + vertical_padding
+        } else if is_grid {
+            grid_intrinsic_height + vertical_padding
+        } else {
+            intrinsic_h.max(max_child_h) + vertical_padding
+        };
+
+        let min_w = number(node, PropertyKey::MinWidth).unwrap_or(constraints[index].min_w)
+            .max(constraints[index].min_w);
+        let max_w = number(node, PropertyKey::MaxWidth).unwrap_or(constraints[index].max_w)
+            .min(constraints[index].max_w);
+        let min_h = number(node, PropertyKey::MinHeight).unwrap_or(constraints[index].min_h)
+            .max(constraints[index].min_h);
+        let max_h = number(node, PropertyKey::MaxHeight).unwrap_or(constraints[index].max_h)
+            .min(constraints[index].max_h);
+        if [natural_w, natural_h, min_w, max_w, min_h, max_h].iter().any(|value| !value.is_finite()) ||
             min_w > max_w || min_h > max_h {
             return Err(LayoutError::NonFiniteMeasurement);
         }
@@ -298,29 +339,133 @@ pub(crate) fn compute_layout_nodes(
         let height = clamp(number(node, PropertyKey::Height).unwrap_or(natural_h), min_h, max_h);
         sizes[index] = (width, height);
 
-        let content_main = if row { width - horizontal_padding } else { height - vertical_padding };
-        let children_main = if row { child_w_sum } else { child_h_sum };
-        let base_gaps = spacing * children.len().saturating_sub(1) as f32;
-        let free = (content_main - children_main - base_gaps).max(0.0);
-        let pack = text(node, PropertyKey::Pack).unwrap_or("start");
-        let (leading, extra_gap) = pack_offset(pack, free, children.len());
-        let align = text(node, PropertyKey::Align).unwrap_or("stretch");
-        let mut cursor = leading;
-        for child in children {
-            let (child_width, child_height) = sizes[*child];
-            let cross_free = if row { height - vertical_padding - child_height }
-                else { width - horizontal_padding - child_width };
-            let cross = match align {
-                "center" => cross_free.max(0.0) / 2.0,
-                "end" => cross_free.max(0.0),
-                _ => 0.0,
+        if is_grid {
+            let available_width = (width - horizontal_padding
+                - grid_column_gap * grid_columns.saturating_sub(1) as f32).max(0.0);
+            let available_height = (height - vertical_padding
+                - grid_row_gap * grid_rows.saturating_sub(1) as f32).max(0.0);
+            let extra_width = (available_width - grid_column_sizes.iter().sum::<f32>()).max(0.0)
+                / grid_columns as f32;
+            let extra_height = (available_height - grid_row_sizes.iter().sum::<f32>()).max(0.0)
+                / grid_rows as f32;
+            for (position, child) in children.iter().enumerate() {
+                let column_index = position % grid_columns;
+                let row_index = (position / grid_columns).min(grid_rows - 1);
+                let mut x = pad_left + grid_column_gap * column_index as f32;
+                let mut y = pad_top + grid_row_gap * row_index as f32;
+                for column_before in 0..column_index {
+                    x += grid_column_sizes[column_before] + extra_width;
+                }
+                for row_before in 0..row_index {
+                    y += grid_row_sizes[row_before] + extra_height;
+                }
+                let cell_width = grid_column_sizes[column_index] + extra_width;
+                let cell_height = grid_row_sizes[row_index] + extra_height;
+                let (mut child_width, mut child_height) = sizes[*child];
+                if number(&nodes[*child], PropertyKey::Width).is_none() {
+                    child_width = cell_width;
+                }
+                if number(&nodes[*child], PropertyKey::Height).is_none() {
+                    child_height = cell_height;
+                }
+                sizes[*child] = (child_width, child_height);
+                boxes[*child] = LayoutBox {
+                    node_index: *child, x, y, width: child_width, height: child_height,
+                };
+            }
+        } else if row || column {
+            let content_main = if row { width - horizontal_padding } else { height - vertical_padding };
+            let children_main = if row { child_w_sum } else { child_h_sum };
+            let base_gaps = spacing * children.len().saturating_sub(1) as f32;
+            let free = (content_main - children_main - base_gaps).max(0.0);
+            let total_grow = children.iter().map(|child| grow_weight(&nodes[*child])).sum::<f32>();
+            let grow_used = if total_grow > 0.0 { free } else { 0.0 };
+            let pack = text(node, PropertyKey::Pack).unwrap_or("start");
+            let (leading, extra_gap) = pack_offset(pack, (free - grow_used).max(0.0), children.len());
+            let parent_align = text(node, PropertyKey::Align).unwrap_or("stretch");
+            let mut cursor = leading;
+
+            for child in children {
+                let weight = grow_weight(&nodes[*child]);
+                let growth = if total_grow > 0.0 { free * weight / total_grow } else { 0.0 };
+                let (mut child_width, mut child_height) = sizes[*child];
+                if row {
+                    child_width += growth;
+                } else {
+                    child_height += growth;
+                }
+
+                let child_align = text(&nodes[*child], PropertyKey::Align).unwrap_or(parent_align);
+                let cross_limit = if row { height - vertical_padding } else { width - horizontal_padding };
+                if child_align == "stretch" {
+                    if row && number(&nodes[*child], PropertyKey::Height).is_none() {
+                        child_height = child_height.max(cross_limit);
+                    } else if column && number(&nodes[*child], PropertyKey::Width).is_none() {
+                        child_width = child_width.max(cross_limit);
+                    }
+                }
+                let cross_free = if row { cross_limit - child_height } else { cross_limit - child_width };
+                let cross = match child_align {
+                    "center" => cross_free.max(0.0) / 2.0,
+                    "end" => cross_free.max(0.0),
+                    _ => 0.0,
+                };
+                let (x, y) = if row {
+                    (pad_left + cursor, pad_top + cross)
+                } else {
+                    (pad_left + cross, pad_top + cursor)
+                };
+                sizes[*child] = (child_width, child_height);
+                boxes[*child] = LayoutBox {
+                    node_index: *child, x, y, width: child_width, height: child_height,
+                };
+                cursor += if row { child_width } else { child_height };
+                cursor += spacing + extra_gap;
+            }
+        } else if is_stack || is_pin {
+            let align = if is_pin {
+                text(node, PropertyKey::Anchor).unwrap_or("center")
+            } else {
+                text(node, PropertyKey::Align).unwrap_or("top_left")
             };
-            let (x, y) = if row { (pad_left + cursor, pad_top + cross) }
-                else if column { (pad_left + cross, pad_top + cursor) }
-                else { (pad_left, pad_top) };
-            boxes[*child] = LayoutBox { node_index: *child, x, y, width: child_width, height: child_height };
-            cursor += if row { child_width } else { child_height };
-            cursor += spacing + extra_gap;
+            let offset_x = if is_pin { number(node, PropertyKey::OffsetX).unwrap_or(0.0) } else { 0.0 };
+            let offset_y = if is_pin { number(node, PropertyKey::OffsetY).unwrap_or(0.0) } else { 0.0 };
+            for child in children {
+                let (child_width, child_height) = sizes[*child];
+                let free_x = (width - horizontal_padding - child_width).max(0.0);
+                let free_y = (height - vertical_padding - child_height).max(0.0);
+                let horizontal = if align.contains("right") {
+                    free_x
+                } else if align.contains("center") || align == "center" {
+                    free_x / 2.0
+                } else {
+                    0.0
+                };
+                let vertical = if align.contains("bottom") {
+                    free_y
+                } else if align.starts_with("center") || align == "center" {
+                    free_y / 2.0
+                } else {
+                    0.0
+                };
+                boxes[*child] = LayoutBox {
+                    node_index: *child,
+                    x: pad_left + horizontal + offset_x,
+                    y: pad_top + vertical + offset_y,
+                    width: child_width,
+                    height: child_height,
+                };
+            }
+        } else {
+            // Compositor wrappers and vector groups are layout-transparent;
+            // their children share the wrapper's content origin.
+            for child in children {
+                let (child_width, child_height) = sizes[*child];
+                boxes[*child] = LayoutBox {
+                    node_index: *child, x: pad_left, y: pad_top,
+                    width: child_width, height: child_height,
+                };
+            }
         }
         boxes[index] = LayoutBox { node_index: index, x: 0.0, y: 0.0, width, height };
     }
