@@ -17,7 +17,8 @@ use crate::html_css_converter::{
 };
 use crate::{ConvertedPage, ConverterError};
 
-const HEADER_BYTES: usize = 16;
+const HEADER_BYTES: usize = 20;
+const FLAG_COMPUTED_STYLE_ONLY: u32 = 1 << 0;
 const MAX_NODES: u32 = 1_000_000;
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CHILDREN: u16 = 65_535;
@@ -30,6 +31,7 @@ pub enum BlinkWireError {
     InvalidLength,
     InvalidNodeType(u8),
     InvalidFlags(u8),
+    InvalidHeaderFlags(u32),
     InvalidUtf8,
     LimitExceeded,
     TrailingBytes,
@@ -168,7 +170,9 @@ impl ParseState {
 
 /// Parse and convert a Blink DOM/computed-style snapshot in the BDS1 wire format.
 ///
-/// Header: magic BDS1, major:u16=1, minor:u16=0, total_len:u32, node_count:u32.
+/// Header: magic BDS1, major:u16=1, minor:u16=0, total_len:u32,
+/// node_count:u32, flags:u32. Flag bit 0 means the snapshot contains
+/// computed-style winners only, not selector candidates/state variants.
 /// Each node: type:u8 (1 element, 2 text), flags:u8 (bit0 shadow host,
 /// bit1 intrinsic size present), attr_count:u16, declaration_count:u16,
 /// child_count:u16, tag:string, text:string, optional intrinsic_w/h:f32,
@@ -182,6 +186,8 @@ pub fn convert_blink_snapshot_wire(bytes: &[u8]) -> Result<BlinkWireResult, Blin
     if major != 1 || minor != 0 { return Err(BlinkWireError::UnsupportedVersion); }
     let total = u32::from_le_bytes(bytes[8..12].try_into().map_err(|_| BlinkWireError::Truncated)?) as usize;
     let expected_nodes = u32::from_le_bytes(bytes[12..16].try_into().map_err(|_| BlinkWireError::Truncated)?);
+    let header_flags = u32::from_le_bytes(bytes[16..20].try_into().map_err(|_| BlinkWireError::Truncated)?);
+    if header_flags & !FLAG_COMPUTED_STYLE_ONLY != 0 { return Err(BlinkWireError::InvalidHeaderFlags(header_flags)); }
     if total != bytes.len() || expected_nodes == 0 || expected_nodes > MAX_NODES {
         return Err(BlinkWireError::InvalidLength);
     }
@@ -194,6 +200,13 @@ pub fn convert_blink_snapshot_wire(bytes: &[u8]) -> Result<BlinkWireResult, Blin
     if reader.offset != bytes.len() { return Err(BlinkWireError::TrailingBytes); }
 
     let mut stylesheet_index = StylesheetIndex::default();
+    if header_flags & FLAG_COMPUTED_STYLE_ONLY != 0 {
+        stylesheet_index.unsupported.push(UnsupportedConstruct {
+            selector: "*".into(),
+            construct: "computed-style-only-snapshot".into(),
+            detail: "Blink exported computed winners; matched selector candidates, cascade priority, pseudo-state variants and class-state variants are not present".into(),
+        });
+    }
     // A computed-style snapshot does not contain selector candidates for
     // pseudo states or class toggles. Event-handler attributes are therefore
     // an explicit deopt boundary rather than a falsely static conversion.
@@ -243,6 +256,7 @@ mod tests {
         bytes.extend_from_slice(&0u16.to_le_bytes());
         bytes.extend_from_slice(&0u32.to_le_bytes());
         bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&FLAG_COMPUTED_STYLE_ONLY.to_le_bytes());
 
         // Root <main id="root"> with one text child.
         bytes.extend_from_slice(&[1, 0]);
@@ -280,6 +294,7 @@ mod tests {
         bytes.extend_from_slice(&0u16.to_le_bytes());
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
         assert_eq!(convert_blink_snapshot_wire(&bytes).err(), Some(BlinkWireError::UnsupportedVersion));
     }
 }
