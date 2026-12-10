@@ -954,16 +954,35 @@ fn convert_node(
         append_property(&mut node, PropertyKey::Gap, PropertyValue::F32(gap), BindingMode::Literal);
         ctx.issue(&selector, IssueSeverity::Info, "uniform sibling margin was lowered to the parent gap");
     }
-    let center_auto = auto_center_required(&legacy.children, ctx.stylesheet_index);
-    if center_auto && !node.props.iter().any(|p| p.key == PropertyKey::Pack) {
-        append_property(&mut node, PropertyKey::Pack, PropertyValue::String("center".into()), BindingMode::Literal);
-    }
-
     for child in &legacy.children {
-        let child_node = convert_node(
-            child, ctx, depth + 1, right_gap.is_some(), bottom_gap.is_some(), center_auto,
+        let child_auto_margin = auto_center_required(std::slice::from_ref(child), ctx.stylesheet_index);
+        let can_center_auto = child_auto_margin && (row_parent || col_parent);
+
+        // Flex row auto margins consume the free main-axis space. Two growing
+        // spacers preserve that behavior without keeping CSS margin semantics.
+        if row_parent && can_center_auto {
+            let mut spacer = SceneNode::new(NodeKind::Spacer);
+            append_property(&mut spacer, PropertyKey::Grow, PropertyValue::F32(1.0), BindingMode::Literal);
+            node.children.push(spacer);
+        }
+
+        let mut child_node = convert_node(
+            child, ctx, depth + 1, right_gap.is_some(), bottom_gap.is_some(), can_center_auto,
         )?;
+        // In a column container, auto horizontal margins align the item on
+        // the cross axis. The layout engine treats this as align-self.
+        if col_parent && can_center_auto &&
+            !child_node.props.iter().any(|property| property.key == PropertyKey::Align) {
+            append_property(&mut child_node, PropertyKey::Align,
+                PropertyValue::String("center".into()), BindingMode::Literal);
+        }
         node.children.push(child_node);
+
+        if row_parent && can_center_auto {
+            let mut spacer = SceneNode::new(NodeKind::Spacer);
+            append_property(&mut spacer, PropertyKey::Grow, PropertyValue::F32(1.0), BindingMode::Literal);
+            node.children.push(spacer);
+        }
     }
 
     if let Some(action) = legacy.attributes.get("data-on-click") {
