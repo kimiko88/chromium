@@ -16,7 +16,7 @@ use crate::layout::{
     LayoutValue,
 };
 use crate::sgbin::{PropertyValueView, SceneGraphView};
-use crate::{BindingMode, NodeKind, PropertyValue, SceneNode};
+use crate::{NodeKind, PropertyValue, SceneNode};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct OverlayId {
@@ -36,9 +36,8 @@ pub struct OverlayNode {
     pub children: Vec<NodeRef>,
 }
 impl OverlayNode {
-    pub fn new(mut node: SceneNode, children: Vec<NodeRef>) -> Result<Self, HybridError> {
+    pub fn new(node: SceneNode, children: Vec<NodeRef>) -> Result<Self, HybridError> {
         if !node.children.is_empty() { return Err(HybridError::NestedOverlayChildren); }
-        node.children.clear();
         Ok(Self { node, children })
     }
 }
@@ -56,6 +55,7 @@ pub enum PatchAction {
 pub enum HybridError {
     BaseNodeOutOfRange(usize),
     StaleOverlayId(OverlayId),
+    InvalidSignalIndex(u32),
     RootCannotBeHidden,
     NestedOverlayChildren,
     CycleOrRepeatedParent(NodeRef),
@@ -144,6 +144,13 @@ impl<'a> HybridScene<'a> {
         Ok(self.overlays.insert(overlay))
     }
 
+    pub fn update_overlay(&mut self, id: OverlayId, node: SceneNode) -> Result<(), HybridError> {
+        if !node.children.is_empty() { return Err(HybridError::NestedOverlayChildren); }
+        let overlay = self.overlays.get_mut(id).ok_or(HybridError::StaleOverlayId(id))?;
+        overlay.node = node;
+        Ok(())
+    }
+
     pub fn remove_overlay(&mut self, id: OverlayId) -> Result<OverlayNode, HybridError> {
         self.overlays.remove(id).ok_or(HybridError::StaleOverlayId(id))
     }
@@ -228,7 +235,7 @@ impl<'a> HybridScene<'a> {
                         PropertyValueView::StringRef(value) => LayoutValue::Text(value),
                         PropertyValueView::SignalRef(signal) => {
                             let current = self.base.signals().get(*signal as usize)
-                                .ok_or(HybridError::StaleOverlayId(OverlayId { slot: *signal, generation: 0 }))?
+                                .ok_or(HybridError::InvalidSignalIndex(*signal))?
                                 .current_value;
                             LayoutValue::Number(current)
                         }
@@ -335,6 +342,29 @@ mod tests {
         scene.remove_overlay(id).expect("remove");
         assert!(matches!(compute_layout_hybrid(&scene, Constraints::default()),
             Err(HybridError::StaleOverlayId(_))));
+    }
+
+    #[test]
+    fn ordered_children_patch_reorders_base_children_without_touching_base() {
+        let mut root = SceneNode::new(NodeKind::Row);
+        let mut narrow = SceneNode::new(NodeKind::Box);
+        narrow.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(10.0)));
+        narrow.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(4.0)));
+        let mut wide = SceneNode::new(NodeKind::Box);
+        wide.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(20.0)));
+        wide.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(4.0)));
+        root.children.extend([narrow, wide]);
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let before = bytes.clone();
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let mut scene = HybridScene::new(view);
+        scene.set_patch(0, PatchAction::InsertChildren(vec![
+            NodeRef::Base(2), NodeRef::Base(1),
+        ])).expect("reorder");
+        let result = compute_layout_hybrid(&scene, Constraints::default()).expect("layout");
+        assert_eq!(result.boxes[1].width, 20.0);
+        assert_eq!(result.boxes[2].width, 10.0);
+        assert_eq!(scene.base().bytes(), before.as_slice());
     }
 
     #[test]
