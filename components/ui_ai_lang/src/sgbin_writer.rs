@@ -28,6 +28,7 @@ pub enum SgbinWriteError {
     TooManyStrings,
     InvalidThemeToken(u32),
     UnsupportedStringSignal,
+    UnsupportedConditionalValue(PropertyKey),
 }
 
 impl From<DocumentError> for SgbinWriteError {
@@ -251,13 +252,32 @@ pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteErr
 
         for property in &node.props {
             let mut encoded = encode_property(property, &mut strings, &theme_string_indices)?;
-            if let BindingMode::Signal(signal) = property.binding {
-                if signal as usize >= document.signals.len() {
-                    return Err(SgbinWriteError::InvalidDocument(DocumentError::InvalidSignalIndex(signal)));
-                }
-                if signal_binding == NONE_INDEX { signal_binding = signal; }
+            if let BindingMode::Signal(signal_index) = property.binding {
+                let signal = document.signals.get(signal_index as usize)
+                    .ok_or(SgbinWriteError::InvalidDocument(DocumentError::InvalidSignalIndex(signal_index)))?;
+                if signal_binding == NONE_INDEX { signal_binding = signal_index; }
+                let encoded_value = encoded.payload[..4].try_into()
+                    .map_err(|_| SgbinWriteError::UnsupportedConditionalValue(property.key))?;
                 encoded.payload = [0; 8];
-                encoded.payload[..4].copy_from_slice(&signal.to_le_bytes());
+                encoded.payload[..4].copy_from_slice(&signal_index.to_le_bytes());
+                match signal.kind {
+                    crate::SignalKind::Bool => {
+                        if encoded.tag == 5 {
+                            return Err(SgbinWriteError::UnsupportedConditionalValue(property.key));
+                        }
+                        // Boolean signals gate a static property value. Store
+                        // the signal index and value payload in the same 8-byte
+                        // record without losing CSS values such as opacity:0.5.
+                        encoded.payload[4..8].copy_from_slice(&encoded_value);
+                    }
+                    crate::SignalKind::F32 => {
+                        if encoded.tag != 1 {
+                            return Err(SgbinWriteError::UnsupportedConditionalValue(property.key));
+                        }
+                        // Numeric signals supply the property's live value.
+                    }
+                    crate::SignalKind::String => return Err(SgbinWriteError::UnsupportedStringSignal),
+                }
             }
             properties.push(encoded);
         }
