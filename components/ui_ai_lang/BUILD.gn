@@ -13,6 +13,7 @@ rust_static_library("ui_ai_lang") {
     "src/hybrid_scene.rs",
     "src/layout.rs",
     "src/lib.rs",
+    "src/parser.rs",
     "src/sgbin.rs",
     "src/sgbin_writer.rs",
   ]
