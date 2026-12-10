@@ -257,7 +257,9 @@ impl ResolvedDocument {
             if !signal.current_value.is_finite() || signal.params.iter().any(|v| !v.is_finite()) {
                 return Err(DocumentError::NonFiniteSignal);
             }
-            if (signal.kind == SignalKind::String) != signal.string_value.is_some() {
+            if (signal.kind == SignalKind::String) != signal.string_value.is_some() ||
+                (signal.kind == SignalKind::Bool &&
+                    signal.current_value != 0.0 && signal.current_value != 1.0) {
                 return Err(DocumentError::InvalidSignalValue);
             }
         }
@@ -283,32 +285,39 @@ impl ResolvedDocument {
             };
             let _ = writeln!(out, "state signal_{index}: {kind} = {initial}");
         }
-        write_node(&self.root, 0, &mut out);
+        write_node(&self.root, 0, &mut out, &self.signals);
         out
     }
 }
-fn write_node(node: &SceneNode, depth: usize, out: &mut String) {
+fn write_node(node: &SceneNode, depth: usize, out: &mut String, signals: &[Signal]) {
     let indent = "  ".repeat(depth);
     let mut first = true;
+    let mut has_conditional = false;
     let _ = write!(out, "{indent}{}(", node.kind.source_name());
     if let Some(id) = &node.id {
         let _ = write!(out, "id: \"{}\"", escape_string(id));
         first = false;
     }
     for prop in &node.props {
-        if !first { let _ = write!(out, ", "); }
         match prop.binding {
+            BindingMode::Signal(signal) if signals.get(signal as usize)
+                .is_some_and(|value| value.kind == SignalKind::Bool) => {
+                    has_conditional = true;
+                }
             BindingMode::Signal(signal) => {
+                if !first { let _ = write!(out, ", "); }
                 let _ = write!(out, "{}: $signal_{signal}", prop.key.source_name());
+                first = false;
             }
             BindingMode::Literal | BindingMode::Token => {
+                if !first { let _ = write!(out, ", "); }
                 let _ = write!(out, "{}: {}", prop.key.source_name(), format_value(&prop.value));
+                first = false;
             }
         }
-        first = false;
     }
     let _ = write!(out, ")");
-    if node.children.is_empty() && node.payload.is_some() {
+    if node.children.is_empty() && node.payload.is_some() && !has_conditional {
         let _ = writeln!(out, " \"{}\"", escape_string(node.payload.as_deref().unwrap_or_default()));
         return;
     }
@@ -316,7 +325,15 @@ fn write_node(node: &SceneNode, depth: usize, out: &mut String) {
     if let Some(payload) = &node.payload {
         let _ = writeln!(out, "{}  \"{}\"", indent, escape_string(payload));
     }
-    for child in &node.children { write_node(child, depth + 1, out); }
+    for prop in &node.props {
+        if let BindingMode::Signal(signal) = prop.binding {
+            if signals.get(signal as usize).is_some_and(|value| value.kind == SignalKind::Bool) {
+                let _ = writeln!(out, "{}  @signal($signal_{signal}) {{ {}: {} }}",
+                    indent, prop.key.source_name(), format_value(&prop.value));
+            }
+        }
+    }
+    for child in &node.children { write_node(child, depth + 1, out, signals); }
     let _ = writeln!(out, "{indent}}}");
 }
 
