@@ -16,7 +16,7 @@ use crate::layout::{
     LayoutValue,
 };
 use crate::sgbin::{PropertyValueView, SceneGraphView};
-use crate::{NodeKind, PropertyValue, SceneNode};
+use crate::{BindingMode, NodeKind, PropertyValue, SceneNode, Signal};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct OverlayId {
@@ -56,6 +56,7 @@ pub enum HybridError {
     BaseNodeOutOfRange(usize),
     StaleOverlayId(OverlayId),
     InvalidSignalIndex(u32),
+    InvalidThemeToken(u32),
     RootCannotBeHidden,
     NestedOverlayChildren,
     CycleOrRepeatedParent(NodeRef),
@@ -125,14 +126,35 @@ impl<V> SlotMap<V> {
 pub struct HybridScene<'a> {
     base: SceneGraphView<'a>,
     overlays: SlotMap<OverlayNode>,
+    overlay_signals: Vec<Signal>,
     patches: HashMap<usize, PatchAction>,
 }
 impl<'a> HybridScene<'a> {
     pub fn new(base: SceneGraphView<'a>) -> Self {
-        Self { base, overlays: SlotMap::default(), patches: HashMap::new() }
+        Self { base, overlays: SlotMap::default(), overlay_signals: Vec::new(), patches: HashMap::new() }
     }
 
     pub fn base(&self) -> &SceneGraphView<'a> { &self.base }
+
+    /// Append a runtime signal used by overlay properties. Indices are stable
+    /// for the lifetime of this HybridScene.
+    pub fn add_signal(&mut self, signal: Signal) -> Result<u32, HybridError> {
+        if !signal.current_value.is_finite() || signal.params.iter().any(|value| !value.is_finite()) {
+            return Err(HybridError::InvalidSignalIndex(u32::MAX));
+        }
+        let index = u32::try_from(self.overlay_signals.len())
+            .map_err(|_| HybridError::InvalidSignalIndex(u32::MAX))?;
+        self.overlay_signals.push(signal);
+        Ok(index)
+    }
+
+    pub fn set_signal_value(&mut self, index: u32, value: f32) -> Result<(), HybridError> {
+        if !value.is_finite() { return Err(HybridError::InvalidSignalIndex(index)); }
+        let signal = self.overlay_signals.get_mut(index as usize)
+            .ok_or(HybridError::InvalidSignalIndex(index))?;
+        signal.current_value = value;
+        Ok(())
+    }
 
     pub fn insert_overlay(
         &mut self,
@@ -239,7 +261,16 @@ impl<'a> HybridScene<'a> {
                                 .current_value;
                             LayoutValue::Number(current)
                         }
-                        PropertyValueView::Rgba(_) | PropertyValueView::TokenRef(_) => continue,
+                        PropertyValueView::TokenRef(index) => {
+                            match self.base.resolve_theme_token(*index).ok_or(HybridError::InvalidThemeToken(*index))? {
+                                PropertyValueView::F32(value) => LayoutValue::Number(value),
+                                PropertyValueView::DimPair(a, b) => LayoutValue::Pair(a, b),
+                                PropertyValueView::StringRef(value) => LayoutValue::Text(value),
+                                PropertyValueView::SignalRef(_) | PropertyValueView::TokenRef(_) |
+                                PropertyValueView::Rgba(_) => continue,
+                            }
+                        }
+                        PropertyValueView::Rgba(_) => continue,
                     };
                     props.push(LayoutProperty { key: property.key, value });
                 }
@@ -249,11 +280,33 @@ impl<'a> HybridScene<'a> {
                 let node = &self.overlay(id)?.node;
                 let mut props = Vec::new();
                 for property in &node.props {
-                    let value = match &property.value {
-                        PropertyValue::F32(value) => LayoutValue::Number(*value),
-                        PropertyValue::DimPair(a, b) => LayoutValue::Pair(*a, *b),
-                        PropertyValue::String(value) => LayoutValue::Text(value.as_str()),
-                        PropertyValue::TokenRef(_) | PropertyValue::Rgba(_) => continue,
+                    let value = match property.binding {
+                        BindingMode::Signal(index) => {
+                            let signal = self.overlay_signals.get(index as usize)
+                                .ok_or(HybridError::InvalidSignalIndex(index))?;
+                            LayoutValue::Number(signal.current_value)
+                        }
+                        BindingMode::Token => {
+                            let PropertyValue::TokenRef(index) = property.value else {
+                                return Err(HybridError::InvalidThemeToken(u32::MAX));
+                            };
+                            match self.base.resolve_theme_token(index).ok_or(HybridError::InvalidThemeToken(index))? {
+                                PropertyValueView::F32(value) => LayoutValue::Number(value),
+                                PropertyValueView::DimPair(a, b) => LayoutValue::Pair(a, b),
+                                PropertyValueView::StringRef(value) => LayoutValue::Text(value),
+                                PropertyValueView::SignalRef(_) | PropertyValueView::TokenRef(_) |
+                                PropertyValueView::Rgba(_) => continue,
+                            }
+                        }
+                        BindingMode::Literal => match &property.value {
+                            PropertyValue::F32(value) => LayoutValue::Number(*value),
+                            PropertyValue::DimPair(a, b) => LayoutValue::Pair(*a, *b),
+                            PropertyValue::String(value) => LayoutValue::Text(value.as_str()),
+                            PropertyValue::TokenRef(index) => {
+                                return Err(HybridError::InvalidThemeToken(*index));
+                            }
+                            PropertyValue::Rgba(_) => continue,
+                        }
                     };
                     props.push(LayoutProperty { key: property.key, value });
                 }
