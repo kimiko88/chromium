@@ -44,7 +44,6 @@ struct TraitDefinition {
 #[derive(Clone, Debug)]
 pub struct ParsedDocument {
     pub document: ResolvedDocument,
-    traits: BTreeMap<String, TraitDefinition>,
 }
 
 struct Lexer<'a> { source: &'a str, offset: usize, tokens: Vec<Token> }
@@ -199,6 +198,22 @@ impl<'a> Lexer<'a> {
     }
 }
 
+fn parse_length_literal(value:&PropertyValue)->Option<f32>{
+    match value{
+        PropertyValue::F32(value) if value.is_finite()=>Some(*value),
+        PropertyValue::String(value)=>{
+            for suffix in ["px","dp","dip","pt"]{
+                if let Some(number)=value.trim().strip_suffix(suffix){
+                    let parsed=number.trim().parse::<f32>().ok()?;
+                    return parsed.is_finite().then_some(parsed);
+                }
+            }
+            None
+        }
+        _=>None,
+    }
+}
+
 struct Parser {
     tokens: Vec<Token>, pos: usize,
     signals: Vec<Signal>, signal_names: BTreeMap<String,u32>,
@@ -271,14 +286,21 @@ impl Parser {
                 Ok(PropertyValue::TokenRef(index))
             }
             TokenKind::LBracket=>{
-                let mut values=Vec::new();
+                let mut values:Vec<PropertyValue>=Vec::new();
                 while !matches!(self.current().kind,TokenKind::RBracket|TokenKind::Eof){
-                    values.push(self.value_string(self.value()?));
+                    values.push(self.value()?);
                     if matches!(self.current().kind,TokenKind::Comma){self.advance();}
                     else if !matches!(self.current().kind,TokenKind::RBracket){return self.fail("expected ',' or ']'");}
                 }
-                self.punct(TokenKind::RBracket,"']'")?;
-                Ok(PropertyValue::String(values.join(",")))
+                self.punct(TokenKind::RBracket, "']'")?;
+                if values.len()==2 {
+                    let first=parse_length_literal(&values[0]);
+                    let second=parse_length_literal(&values[1]);
+                    if let (Some(a),Some(b))=(first,second) {
+                        return Ok(PropertyValue::DimPair(a,b));
+                    }
+                }
+                Ok(PropertyValue::String(values.into_iter().map(|value|self.value_string(value)).collect::<Vec<_>>().join(" ")))
             }
             _=>self.fail("unexpected token in property value"),
         }
@@ -472,7 +494,7 @@ pub fn parse(source:&str)->Result<ParsedDocument,ParseError>{
     }
     let root=p.node(0)?;
     if !matches!(p.current().kind,TokenKind::Eof){return p.fail("unexpected tokens after root node");}
-    Ok(ParsedDocument{document:ResolvedDocument{root,theme:p.theme,signals:p.signals},traits:p.traits})
+    Ok(ParsedDocument{document:ResolvedDocument{root,theme:p.theme,signals:p.signals}})
 }
 
 pub fn check(parsed:ParsedDocument)->Result<ResolvedDocument,TypeError>{
@@ -510,7 +532,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
                 matches!(&p.value,PropertyValue::F32(v) if v.is_finite())||
                 matches!(&p.value,PropertyValue::String(v) if ["auto","fit","fill"].contains(&v.as_str()) ||
                     ["px","pt","rem","em","vw","vh","dp","fr"].iter().any(|unit| v.ends_with(unit))),
-            PropertyKey::Pad=>matches!(&p.value,PropertyValue::F32(_)|PropertyValue::DimPair(_,_)|PropertyValue::String(_)),
+            PropertyKey::Pad|PropertyKey::Offset|PropertyKey::View=>matches!(&p.value,PropertyValue::F32(_)|PropertyValue::DimPair(_,_)|PropertyValue::String(_)),
             PropertyKey::Background|PropertyKey::Color=>matches!(&p.value,PropertyValue::Rgba(_)),
             PropertyKey::Pack=>matches!(&p.value,PropertyValue::String(v) if ["start","center","end","between","around","evenly"].contains(&v.as_str())),
             PropertyKey::Align=>matches!(&p.value,PropertyValue::String(v) if
@@ -566,7 +588,7 @@ fn property_key(s:&str)->Option<PropertyKey>{
         "intrinsic_h"=>PropertyKey::IntrinsicHeight,"anchor"=>PropertyKey::Anchor,"offset_x"=>PropertyKey::OffsetX,"offset_y"=>PropertyKey::OffsetY,
         "shadow"=>PropertyKey::Shadow,"id"=>PropertyKey::NodeId,"cols"=>PropertyKey::GridColumns,"rows"=>PropertyKey::GridRows,
         "as"=>PropertyKey::TextAs,"blur_backdrop"=>PropertyKey::BackdropBlur,"method"=>PropertyKey::FormMethod,"use"=>PropertyKey::TraitUse,
-        "src"=>PropertyKey::Source,
+        "src"=>PropertyKey::Source,"href"=>PropertyKey::Action,"offset"=>PropertyKey::Offset,"view"=>PropertyKey::View,
         _=>return None,
     })
 }
