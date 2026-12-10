@@ -64,7 +64,7 @@ pub enum PropertyKey {
     Placeholder = 32, Required = 33, Alt = 34, Fit = 35, SvgWidth = 36,
     SvgHeight = 37, ViewWidth = 38, ViewHeight = 39, PathData = 40,
     Direction = 41, IntrinsicWidth = 42, IntrinsicHeight = 43, Anchor = 44,
-    OffsetX = 45, OffsetY = 46, Shadow = 47,
+    OffsetX = 45, OffsetY = 46, Shadow = 47, NodeId = 48,
 }
 impl PropertyKey {
     pub fn from_raw(value: u16) -> Option<Self> {
@@ -81,6 +81,7 @@ impl PropertyKey {
             37 => Self::SvgHeight, 38 => Self::ViewWidth, 39 => Self::ViewHeight, 40 => Self::PathData,
             41 => Self::Direction, 42 => Self::IntrinsicWidth, 43 => Self::IntrinsicHeight,
             44 => Self::Anchor, 45 => Self::OffsetX, 46 => Self::OffsetY, 47 => Self::Shadow,
+            48 => Self::NodeId,
             _ => return None,
         })
     }
@@ -101,7 +102,7 @@ impl PropertyKey {
             Self::SvgHeight => "svg_h", Self::ViewWidth => "view_w", Self::ViewHeight => "view_h",
             Self::PathData => "d", Self::Direction => "dir", Self::IntrinsicWidth => "intrinsic_w",
             Self::IntrinsicHeight => "intrinsic_h", Self::Anchor => "anchor", Self::OffsetX => "offset_x",
-            Self::OffsetY => "offset_y", Self::Shadow => "shadow",
+            Self::OffsetY => "offset_y", Self::Shadow => "shadow", Self::NodeId => "id",
         }
     }
 }
@@ -214,8 +215,12 @@ impl ResolvedDocument {
     /// Emit the canonical scene-graph source form. No CSS cascade is retained in this output.
     pub fn format_canonical_source(&self) -> String {
         let mut out = String::new();
-        for token in &self.theme {
-            let _ = writeln!(out, "// theme {}.{}", token.namespace.source_name(), token.name);
+        if !self.theme.is_empty() {
+            let _ = writeln!(out, "theme {{");
+            for token in &self.theme {
+                let _ = writeln!(out, "  {}.{}: {}", token.namespace.source_name(), token.name, format_value(&token.value));
+            }
+            let _ = writeln!(out, "}}");
         }
         for (index, signal) in self.signals.iter().enumerate() {
             let kind = match signal.kind { SignalKind::Bool => "bool", SignalKind::F32 => "f32", SignalKind::String => "string" };
@@ -227,19 +232,33 @@ impl ResolvedDocument {
 }
 fn write_node(node: &SceneNode, depth: usize, out: &mut String) {
     let indent = "  ".repeat(depth);
+    let mut first = true;
     let _ = write!(out, "{indent}{}(", node.kind.source_name());
-    if let Some(id) = &node.id { let _ = write!(out, "id: \"{}\"", escape_string(id)); }
-    for prop in &node.props {
-        let _ = write!(out, ", {}: {}", prop.key.source_name(), format_value(&prop.value));
-        if let BindingMode::Signal(_) = prop.binding { let _ = write!(out, " /* signal-bound */"); }
+    if let Some(id) = &node.id {
+        let _ = write!(out, "id: \"{}\"", escape_string(id));
+        first = false;
     }
-    let _ = writeln!(out, ") {{");
+    for prop in &node.props {
+        if !first { let _ = write!(out, ", "); }
+        let _ = write!(out, "{}: {}", prop.key.source_name(), format_value(&prop.value));
+        if let BindingMode::Signal(_) = prop.binding {
+            let _ = write!(out, " /* signal-bound */");
+        }
+        first = false;
+    }
+    let _ = write!(out, ")");
+    if node.children.is_empty() && node.payload.is_some() {
+        let _ = writeln!(out, " \"{}\"", escape_string(node.payload.as_deref().unwrap_or_default()));
+        return;
+    }
+    let _ = writeln!(out, " {{");
     if let Some(payload) = &node.payload {
         let _ = writeln!(out, "{}  \"{}\"", indent, escape_string(payload));
     }
     for child in &node.children { write_node(child, depth + 1, out); }
     let _ = writeln!(out, "{indent}}}");
 }
+
 fn format_value(value: &PropertyValue) -> String {
     match value {
         PropertyValue::F32(value) => format!("{value}"),
