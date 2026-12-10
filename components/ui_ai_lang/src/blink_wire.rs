@@ -212,6 +212,13 @@ pub fn convert_blink_snapshot_wire(bytes: &[u8]) -> Result<BlinkWireResult, Blin
     // an explicit deopt boundary rather than a falsely static conversion.
     let mut pending = vec![&root];
     while let Some(node) = pending.pop() {
+        if node.node_type == LegacyNodeType::Text {
+            stylesheet_index.unsupported.push(UnsupportedConstruct {
+                selector: node.id.as_ref().map(|id| format!("#{id}")).unwrap_or_else(|| "#text".into()),
+                construct: "text-shaping-not-exported".into(),
+                detail: "the snapshot contains a measured text box but not Blink font fallback, shaping runs, bidi, line breaks or inline formatting context".into(),
+            });
+        }
         for name in node.attributes.keys() {
             if name.len() > 2 && name.starts_with("on") {
                 stylesheet_index.unsupported.push(UnsupportedConstruct {
