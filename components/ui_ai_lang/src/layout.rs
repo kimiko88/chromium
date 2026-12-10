@@ -76,14 +76,17 @@ pub(crate) struct LayoutNode<'a> {
     pub children: Vec<usize>,
 }
 
-fn read_property<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<&'a LayoutValue<'a>> {
+fn read_property<'node, 'data>(
+    node: &'node LayoutNode<'data>,
+    key: PropertyKey,
+) -> Option<&'node LayoutValue<'data>> {
     node.props.iter().find(|prop| prop.key == key).map(|prop| &prop.value)
 }
 fn number<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<f32> {
     match read_property(node, key)? {
         LayoutValue::Number(value) => Some(*value),
-        LayoutValue::Pair(first, second) if key == PropertyKey::IntrinsicWidth || key == PropertyKey::Width => Some(*first),
-        LayoutValue::Pair(first, second) if key == PropertyKey::IntrinsicHeight || key == PropertyKey::Height => Some(*second),
+        LayoutValue::Pair(first, _second) if key == PropertyKey::IntrinsicWidth || key == PropertyKey::Width => Some(*first),
+        LayoutValue::Pair(_first, second) if key == PropertyKey::IntrinsicHeight || key == PropertyKey::Height => Some(*second),
         _ => None,
     }
 }
@@ -94,11 +97,27 @@ fn clamp(value: f32, min: f32, max: f32) -> f32 { value.max(min).min(max) }
 fn gap(node: &LayoutNode<'_>) -> f32 {
     number(node, PropertyKey::Gap).unwrap_or(0.0).max(0.0)
 }
-fn padding(node: &LayoutNode<'_>) -> (f32, f32) {
+fn parse_padding_text(value: &str) -> Option<(f32, f32, f32, f32)> {
+    let values: Option<Vec<f32>> = value.split_whitespace().map(|part| {
+        let number = part.strip_suffix("px").unwrap_or(part).parse::<f32>().ok()?;
+        (number.is_finite() && number >= 0.0).then_some(number)
+    }).collect();
+    let values = values?;
+    match values.as_slice() {
+        [all] => Some((*all, *all, *all, *all)),
+        [vertical, horizontal] => Some((*vertical, *horizontal, *vertical, *horizontal)),
+        [top, horizontal, bottom] => Some((*top, *horizontal, *bottom, *horizontal)),
+        [top, right, bottom, left] => Some((*top, *right, *bottom, *left)),
+        _ => None,
+    }
+}
+
+fn padding(node: &LayoutNode<'_>) -> (f32, f32, f32, f32) {
     match read_property(node, PropertyKey::Pad) {
-        Some(LayoutValue::Number(value)) => (*value, *value),
-        Some(LayoutValue::Pair(vertical, horizontal)) => (*vertical, *horizontal),
-        _ => (0.0, 0.0),
+        Some(LayoutValue::Number(value)) => (*value, *value, *value, *value),
+        Some(LayoutValue::Pair(vertical, horizontal)) => (*vertical, *horizontal, *vertical, *horizontal),
+        Some(LayoutValue::Text(value)) => parse_padding_text(value).unwrap_or((0.0, 0.0, 0.0, 0.0)),
+        _ => (0.0, 0.0, 0.0, 0.0),
     }
 }
 fn is_row(node: &LayoutNode<'_>) -> bool {
@@ -133,7 +152,7 @@ fn pack_offset(mode: &str, free: f32, child_count: usize) -> (f32, f32) {
     }
 }
 
-fn from_view<'a>(view: &'a SceneGraphView<'a>) -> Result<Vec<LayoutNode<'a>>, LayoutError> {
+fn from_view<'view, 'data>(view: &'view SceneGraphView<'data>) -> Result<Vec<LayoutNode<'data>>, LayoutError> {
     let mut result = Vec::with_capacity(view.nodes().len());
     for node in view.nodes() {
         let mut props = Vec::new();
@@ -167,7 +186,10 @@ pub(crate) fn compute_layout_nodes(
 ) -> Result<LayoutResult, LayoutError> {
     if nodes.is_empty() { return Err(LayoutError::InvalidTree); }
     if !root_constraints.min_w.is_finite() || !root_constraints.max_w.is_finite() ||
-        !root_constraints.min_h.is_finite() || !root_constraints.max_h.is_finite() {
+        !root_constraints.min_h.is_finite() || !root_constraints.max_h.is_finite() ||
+        root_constraints.min_w < 0.0 || root_constraints.min_h < 0.0 ||
+        root_constraints.min_w > root_constraints.max_w ||
+        root_constraints.min_h > root_constraints.max_h {
         return Err(LayoutError::InvalidConstraints);
     }
 
@@ -189,9 +211,9 @@ pub(crate) fn compute_layout_nodes(
     let mut constraints = vec![root_constraints; nodes.len()];
     for index in 0..nodes.len() {
         let parent = &nodes[index];
-        let (pad_v, pad_h) = padding(parent);
-        let child_max_w = (constraints[index].max_w - 2.0 * pad_h).max(0.0);
-        let child_max_h = (constraints[index].max_h - 2.0 * pad_v).max(0.0);
+        let (pad_top, pad_right, pad_bottom, pad_left) = padding(parent);
+        let child_max_w = (constraints[index].max_w - pad_left - pad_right).max(0.0);
+        let child_max_h = (constraints[index].max_h - pad_top - pad_bottom).max(0.0);
         let mut child_constraints = Constraints {
             min_w: 0.0, max_w: child_max_w, min_h: 0.0, max_h: child_max_h,
         };
@@ -209,7 +231,7 @@ pub(crate) fn compute_layout_nodes(
     let mut boxes = vec![LayoutBox { node_index: 0, x: 0.0, y: 0.0, width: 0.0, height: 0.0 }; nodes.len()];
     for index in (0..nodes.len()).rev() {
         let node = &nodes[index];
-        let (pad_v, pad_h) = padding(node);
+        let (pad_top, pad_right, pad_bottom, pad_left) = padding(node);
         let spacing = gap(node);
         let children = &node.children;
         let row = is_row(node);
@@ -224,12 +246,14 @@ pub(crate) fn compute_layout_nodes(
         let gaps = spacing * children.len().saturating_sub(1) as f32;
         let intrinsic_w = number(node, PropertyKey::IntrinsicWidth).unwrap_or(0.0);
         let intrinsic_h = number(node, PropertyKey::IntrinsicHeight).unwrap_or(0.0);
-        let natural_w = if row { child_w_sum + gaps + 2.0 * pad_h }
-            else if column { max_child_w + 2.0 * pad_h }
-            else { intrinsic_w.max(max_child_w) + 2.0 * pad_h };
-        let natural_h = if row { max_child_h + 2.0 * pad_v }
-            else if column { child_h_sum + gaps + 2.0 * pad_v }
-            else { intrinsic_h.max(max_child_h) + 2.0 * pad_v };
+        let horizontal_padding = pad_left + pad_right;
+        let vertical_padding = pad_top + pad_bottom;
+        let natural_w = if row { child_w_sum + gaps + horizontal_padding }
+            else if column { max_child_w + horizontal_padding }
+            else { intrinsic_w.max(max_child_w) + horizontal_padding };
+        let natural_h = if row { max_child_h + vertical_padding }
+            else if column { child_h_sum + gaps + vertical_padding }
+            else { intrinsic_h.max(max_child_h) + vertical_padding };
 
         let min_w = number(node, PropertyKey::MinWidth).unwrap_or(constraints[index].min_w).max(constraints[index].min_w);
         let max_w = number(node, PropertyKey::MaxWidth).unwrap_or(constraints[index].max_w).min(constraints[index].max_w);
@@ -243,7 +267,7 @@ pub(crate) fn compute_layout_nodes(
         let height = clamp(number(node, PropertyKey::Height).unwrap_or(natural_h), min_h, max_h);
         sizes[index] = (width, height);
 
-        let content_main = if row { width - 2.0 * pad_h } else { height - 2.0 * pad_v };
+        let content_main = if row { width - horizontal_padding } else { height - vertical_padding };
         let children_main = if row { child_w_sum } else { child_h_sum };
         let base_gaps = spacing * children.len().saturating_sub(1) as f32;
         let free = (content_main - children_main - base_gaps).max(0.0);
@@ -253,16 +277,16 @@ pub(crate) fn compute_layout_nodes(
         let mut cursor = leading;
         for child in children {
             let (child_width, child_height) = sizes[*child];
-            let cross_free = if row { height - 2.0 * pad_v - child_height }
-                else { width - 2.0 * pad_h - child_width };
+            let cross_free = if row { height - vertical_padding - child_height }
+                else { width - horizontal_padding - child_width };
             let cross = match align {
                 "center" => cross_free.max(0.0) / 2.0,
                 "end" => cross_free.max(0.0),
                 _ => 0.0,
             };
-            let (x, y) = if row { (pad_h + cursor, pad_v + cross) }
-                else if column { (pad_h + cross, pad_v + cursor) }
-                else { (pad_h, pad_v) };
+            let (x, y) = if row { (pad_left + cursor, pad_top + cross) }
+                else if column { (pad_left + cross, pad_top + cursor) }
+                else { (pad_left, pad_top) };
             boxes[*child] = LayoutBox { node_index: *child, x, y, width: child_width, height: child_height };
             cursor += if row { child_width } else { child_height };
             cursor += spacing + extra_gap;
