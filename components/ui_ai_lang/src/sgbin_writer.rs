@@ -27,6 +27,7 @@ pub enum SgbinWriteError {
     TooManyProperties,
     TooManyStrings,
     InvalidThemeToken(u32),
+    UnsupportedStringSignal,
 }
 
 impl From<DocumentError> for SgbinWriteError {
@@ -225,6 +226,9 @@ fn theme_manifest_entry(
 /// Compile a validated ResolvedDocument into the canonical SGBIN v1 format.
 pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteError> {
     document.validate()?;
+    if document.signals.iter().any(|signal| signal.kind == crate::SignalKind::String) {
+        return Err(SgbinWriteError::UnsupportedStringSignal);
+    }
 
     let mut strings = StringInterner::default();
     // SGBIN v1 has no standalone ThemeTable. Theme descriptors are reserved
@@ -377,6 +381,7 @@ mod tests {
             source_signal: 0,
             params: [0.0; 3],
             current_value: 0.75,
+            string_value: None,
         });
         let bytes = write_sgbin(&document).expect("write");
         assert_eq!(&bytes[..4], b"SGB1");
