@@ -636,15 +636,25 @@ fn apply_state_styles(
 
 fn margin_wrapper(node: SceneNode, style: &ResolvedStyle, suppress_right: bool, suppress_bottom: bool,
                   suppress_auto: bool, ctx: &mut ConversionContext<'_>, selector: &str) -> SceneNode {
+    let auto_lr = style.normal.get("margin-left").map(|d| d.value.trim()) == Some("auto") &&
+        style.normal.get("margin-right").map(|d| d.value.trim()) == Some("auto");
     let names = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
     for name in names {
         if let Some(declaration) = style.normal.get(name) {
-            if parse_length(&declaration.value).is_none() && declaration.value.trim() != "auto" {
+            let is_supported_auto = auto_lr && suppress_auto &&
+                (name == "margin-left" || name == "margin-right") &&
+                declaration.value.trim() == "auto";
+            if parse_length(&declaration.value).is_none() && !is_supported_auto {
                 ctx.issue(selector, IssueSeverity::ForceDeopt,
                     format!("{name}: {} cannot be represented by border-box spacing", declaration.value));
                 return node;
             }
         }
+    }
+    if auto_lr && !suppress_auto {
+        ctx.issue(selector, IssueSeverity::ForceDeopt,
+            "auto horizontal margins were not attached to a convertible layout parent");
+        return node;
     }
     let top = read_length(style, "margin-top").unwrap_or(0.0);
     let mut right = read_length(style, "margin-right").unwrap_or(0.0);
@@ -657,10 +667,6 @@ fn margin_wrapper(node: SceneNode, style: &ResolvedStyle, suppress_right: bool, 
     }
     if suppress_right { right = 0.0; }
     if suppress_auto { left = 0.0; right = 0.0; }
-
-    let auto_lr = style.normal.get("margin-left").map(|d| d.value.as_str()) == Some("auto") &&
-        style.normal.get("margin-right").map(|d| d.value.as_str()) == Some("auto");
-    if auto_lr && suppress_auto { left = 0.0; right = 0.0; }
 
     if top == 0.0 && right == 0.0 && bottom == 0.0 && left == 0.0 { return node; }
     let mut wrapper = SceneNode::new(NodeKind::Box);
@@ -1160,6 +1166,32 @@ mod tests {
         assert!(result.resolved.root.props.iter().any(|prop|
             prop.key == PropertyKey::Gap && prop.value == PropertyValue::F32(8.0)));
         assert!(result.report.issues.iter().any(|issue| issue.reason.contains("lowered to the parent gap")));
+    }
+
+    #[test]
+    fn asymmetric_margin_becomes_explicit_padding_wrapper() {
+        let mut node = LegacyNode::element("div");
+        node.declarations = vec![
+            declaration("margin-top", "2px", ".card", priority(false, Specificity::default(), 0)),
+            declaration("margin-right", "4px", ".card", priority(false, Specificity::default(), 1)),
+            declaration("margin-bottom", "6px", ".card", priority(false, Specificity::default(), 2)),
+            declaration("margin-left", "8px", ".card", priority(false, Specificity::default(), 3)),
+        ];
+        let result = convert_page(&BlinkPageSnapshot { root: node, stylesheet_index: StylesheetIndex::default() }).expect("convert");
+        assert_eq!(result.resolved.root.kind, NodeKind::Box);
+        assert!(result.report.issues.iter().any(|issue|
+            issue.severity == IssueSeverity::Approx && issue.reason.contains("padding wrapper")));
+        assert!(matches!(result.resolved.root.props.iter().find(|prop| prop.key == PropertyKey::Pad).map(|p| &p.value),
+            Some(PropertyValue::String(value)) if value == "2px 4px 6px 8px"));
+    }
+
+    #[test]
+    fn margin_auto_and_unsupported_lengths_never_disappear_silently() {
+        let mut node = LegacyNode::element("div");
+        node.declarations.push(declaration("margin-top", "calc(100% - 2px)", ".card",
+            priority(false, Specificity::default(), 0)));
+        let result = convert_page(&BlinkPageSnapshot { root: node, stylesheet_index: StylesheetIndex::default() }).expect("convert");
+        assert!(result.report.force_deopt_count() > 0);
     }
 
     #[test]
