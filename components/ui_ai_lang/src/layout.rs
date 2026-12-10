@@ -55,6 +55,7 @@ pub enum LayoutError {
     InvalidConstraints,
     InvalidTree,
     InvalidProperty,
+    InvalidSignalKind,
     NonFiniteMeasurement,
 }
 
@@ -183,30 +184,39 @@ fn pack_offset(mode: &str, free: f32, child_count: usize) -> (f32, f32) {
     }
 }
 
+fn layout_value_from_view<'data>(
+    view: &SceneGraphView<'data>,
+    value: &PropertyValueView<'data>,
+) -> Result<Option<LayoutValue<'data>>, LayoutError> {
+    match value {
+        PropertyValueView::F32(value) => Ok(Some(LayoutValue::Number(*value))),
+        PropertyValueView::DimPair(a, b) => Ok(Some(LayoutValue::Pair(*a, *b))),
+        PropertyValueView::StringRef(value) => Ok(Some(LayoutValue::Text(value))),
+        PropertyValueView::Rgba(_) => Ok(None),
+        PropertyValueView::TokenRef(index) => {
+            let resolved = view.resolve_theme_token(*index).ok_or(LayoutError::InvalidProperty)?;
+            layout_value_from_view(view, &resolved)
+        }
+        PropertyValueView::SignalRef(index) => {
+            let signal = view.signals().get(*index as usize).ok_or(LayoutError::InvalidProperty)?;
+            if signal.kind != 2 { return Err(LayoutError::InvalidSignalKind); }
+            Ok(Some(LayoutValue::Number(signal.current_value)))
+        }
+        PropertyValueView::Conditional { signal, value } => {
+            let signal = view.signals().get(*signal as usize).ok_or(LayoutError::InvalidProperty)?;
+            if signal.kind != 1 { return Err(LayoutError::InvalidSignalKind); }
+            if signal.current_value == 0.0 { return Ok(None); }
+            layout_value_from_view(view, value)
+        }
+    }
+}
+
 fn from_view<'view, 'data>(view: &'view SceneGraphView<'data>) -> Result<Vec<LayoutNode<'data>>, LayoutError> {
     let mut result = Vec::with_capacity(view.nodes().len());
     for node in view.nodes() {
         let mut props = Vec::new();
         for prop in view.properties_for(node) {
-            let value = match &prop.value {
-                PropertyValueView::F32(value) => LayoutValue::Number(*value),
-                PropertyValueView::DimPair(a, b) => LayoutValue::Pair(*a, *b),
-                PropertyValueView::StringRef(value) => LayoutValue::Text(value),
-                PropertyValueView::SignalRef(index) => {
-                    let signal = view.signals().get(*index as usize).ok_or(LayoutError::InvalidProperty)?;
-                    LayoutValue::Number(signal.current_value)
-                }
-                PropertyValueView::TokenRef(index) => {
-                    match view.resolve_theme_token(*index).ok_or(LayoutError::InvalidProperty)? {
-                        PropertyValueView::F32(value) => LayoutValue::Number(value),
-                        PropertyValueView::DimPair(a, b) => LayoutValue::Pair(a, b),
-                        PropertyValueView::StringRef(value) => LayoutValue::Text(value),
-                        PropertyValueView::SignalRef(_) | PropertyValueView::TokenRef(_) |
-                        PropertyValueView::Rgba(_) => continue,
-                    }
-                }
-                PropertyValueView::Rgba(_) => continue,
-            };
+            let Some(value) = layout_value_from_view(view, &prop.value)? else { continue; };
             props.push(LayoutProperty { key: prop.key, value });
         }
         result.push(LayoutNode { kind: node.kind, props, children: node.children.clone() });
