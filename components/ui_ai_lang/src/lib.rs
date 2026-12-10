@@ -358,16 +358,10 @@ fn write_node(node: &SceneNode, depth: usize, out: &mut String, signals: &[Signa
                         _ => None,
                     }
                 });
-                match condition {
-                    Some(name) if matches!(name, "hover" | "focus" | "active" | "disabled" |
-                        "invalid" | "checked" | "sm" | "md" | "lg" | "xl" | "dark") => {
-                        let _ = write!(out, " @{name} {{ {}: {} }}",
-                            prop.key.source_name(), format_value(&prop.value));
-                    }
-                    _ => {
-                        let _ = write!(out, " @signal($signal_{signal}) {{ {}: {} }}",
-                            prop.key.source_name(), format_value(&prop.value));
-                    }
+                let _ = write!(out, " @signal($signal_{signal}) {{ {}: {} }}",
+                    prop.key.source_name(), format_value(&prop.value));
+                if let Some(condition) = condition {
+                    let _ = write!(out, " /* condition: {} */", escape_string(condition));
                 }
             }
         }
