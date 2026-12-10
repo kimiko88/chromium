@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    BindingMode, Property, PropertyValue, ResolvedDocument, SceneNode, Signal,
-    DocumentError,
+    BindingMode, Property, PropertyKey, PropertyValue, ResolvedDocument, SceneNode, Signal,
+    ThemeToken, DocumentError,
 };
 
 const HEADER_BYTES: usize = 32;
@@ -26,6 +26,7 @@ pub enum SgbinWriteError {
     TooLarge,
     TooManyProperties,
     TooManyStrings,
+    InvalidThemeToken(u32),
 }
 
 impl From<DocumentError> for SgbinWriteError {
@@ -78,6 +79,7 @@ fn align8(bytes: &mut Vec<u8>) {
 fn encode_property(
     property: &Property,
     strings: &mut StringInterner,
+    theme_string_indices: &[u32],
 ) -> Result<EncodedProperty, SgbinWriteError> {
     let (tag, payload) = match &property.value {
         PropertyValue::F32(value) => {
@@ -97,8 +99,10 @@ fn encode_property(
             (5, payload)
         }
         PropertyValue::TokenRef(index) => {
+            let string_index = *theme_string_indices.get(*index as usize)
+                .ok_or(SgbinWriteError::InvalidThemeToken(*index))?;
             let mut payload = [0; 8];
-            payload[..4].copy_from_slice(&index.to_le_bytes());
+            payload[..4].copy_from_slice(&string_index.to_le_bytes());
             (7, payload)
         }
         PropertyValue::String(value) => {
@@ -154,11 +158,77 @@ fn encode_node(node: &FlatNode, out: &mut Vec<u8>) {
     push_u32(out, 0);
 }
 
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
+fn theme_manifest_entry(
+    token: &ThemeToken,
+    strings: &mut StringInterner,
+) -> Result<u32, SgbinWriteError> {
+    let (tag, payload) = match &token.value {
+        PropertyValue::F32(value) => {
+            let mut payload = [0u8; 8];
+            payload[..4].copy_from_slice(&value.to_bits().to_le_bytes());
+            (1u16, payload)
+        }
+        PropertyValue::Rgba(value) => {
+            let mut payload = [0u8; 8];
+            payload[..4].copy_from_slice(&value.to_le_bytes());
+            (4, payload)
+        }
+        PropertyValue::DimPair(a, b) => {
+            let mut payload = [0u8; 8];
+            payload[..4].copy_from_slice(&a.to_bits().to_le_bytes());
+            payload[4..].copy_from_slice(&b.to_bits().to_le_bytes());
+            (5, payload)
+        }
+        PropertyValue::TokenRef(index) => {
+            let mut payload = [0u8; 8];
+            payload[..4].copy_from_slice(&index.to_le_bytes());
+            (7, payload)
+        }
+        PropertyValue::String(value) => {
+            let index = strings.intern(value)?;
+            let mut payload = [0u8; 8];
+            payload[..4].copy_from_slice(&index.to_le_bytes());
+            (8, payload)
+        }
+    };
+    let namespace = match token.namespace {
+        crate::ThemeNamespace::Color => 1,
+        crate::ThemeNamespace::Radius => 2,
+        crate::ThemeNamespace::Space => 3,
+        crate::ThemeNamespace::Size => 4,
+        crate::ThemeNamespace::Shadow => 5,
+        crate::ThemeNamespace::Number => 6,
+    };
+    let descriptor = format!(
+        "\u{1f}UIAI_THEME_V1|{namespace}|{}|{tag}|{}",
+        hex_encode(token.name.as_bytes()),
+        hex_encode(&payload),
+    );
+    strings.intern(&descriptor)
+}
+
 /// Compile a validated ResolvedDocument into the canonical SGBIN v1 format.
 pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteError> {
     document.validate()?;
 
     let mut strings = StringInterner::default();
+    // SGBIN v1 has no standalone ThemeTable. Theme descriptors are reserved
+    // StringPool entries; TokenRef payloads point at these descriptor strings.
+    let mut theme_string_indices = Vec::with_capacity(document.theme.len());
+    for token in &document.theme {
+        theme_string_indices.push(theme_manifest_entry(token, &mut strings)?);
+    }
     let mut properties: Vec<EncodedProperty> = Vec::new();
     let mut nodes: Vec<FlatNode> = Vec::new();
 
@@ -167,17 +237,25 @@ pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteErr
     while let Some((node, parent)) = pending.pop() {
         let index = nodes.len();
         let prop_start = u32::try_from(properties.len()).map_err(|_| SgbinWriteError::TooManyProperties)?;
-        let prop_count = u16::try_from(node.props.len()).map_err(|_| SgbinWriteError::TooManyProperties)?;
+        let serialized_prop_count = node.props.len() + usize::from(node.id.is_some());
+        let prop_count = u16::try_from(serialized_prop_count).map_err(|_| SgbinWriteError::TooManyProperties)?;
         let mut signal_binding = NONE_INDEX;
 
         for property in &node.props {
+            let mut encoded = encode_property(property, &mut strings, &theme_string_indices)?;
             if let BindingMode::Signal(signal) = property.binding {
                 if signal as usize >= document.signals.len() {
                     return Err(SgbinWriteError::InvalidDocument(DocumentError::InvalidSignalIndex(signal)));
                 }
                 if signal_binding == NONE_INDEX { signal_binding = signal; }
+                encoded.payload = [0; 8];
+                encoded.payload[..4].copy_from_slice(&signal.to_le_bytes());
             }
-            properties.push(encode_property(property, &mut strings)?);
+            properties.push(encoded);
+        }
+        if let Some(id) = &node.id {
+            let id_property = Property::literal(PropertyKey::NodeId, PropertyValue::String(id.clone()));
+            properties.push(encode_property(&id_property, &mut strings, &theme_string_indices)?);
         }
 
         let payload_string = match &node.payload {
