@@ -57,6 +57,7 @@ pub enum LayoutError {
     InvalidProperty,
     InvalidSignalKind,
     UnsupportedGrow,
+    UnsupportedGridTracks,
     NonFiniteMeasurement,
 }
 
@@ -112,6 +113,21 @@ fn gap(node: &LayoutNode<'_>, row_axis: bool) -> f32 {
     };
     value.unwrap_or(0.0).max(0.0)
 }
+fn equal_fraction_tracks(node: &LayoutNode<'_>, key: PropertyKey) -> bool {
+    if number(node, key).is_some() { return true; }
+    let Some(raw) = text(node, key) else { return true; };
+    let value = raw.trim();
+    if let Some(inner) = value.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
+        let mut parts = inner.splitn(2, ',');
+        let count = parts.next().unwrap_or("").trim().parse::<usize>().ok();
+        let track = parts.next().unwrap_or("").trim();
+        return count.is_some_and(|count| count > 0) &&
+            (track == "1fr" || track == "minmax(0px, 1fr)" || track == "minmax(0, 1fr)");
+    }
+    let tracks: Vec<&str> = value.split_whitespace().collect();
+    !tracks.is_empty() && tracks.iter().all(|track| *track == "1fr")
+}
+
 fn grid_column_count(node: &LayoutNode<'_>, child_count: usize) -> usize {
     if child_count == 0 { return 1; }
     let numeric = number(node, PropertyKey::GridColumns).map(|value| value as usize);
@@ -273,6 +289,12 @@ pub(crate) fn compute_layout_nodes(
     }
     if parent_count[0] != 0 || parent_count.iter().skip(1).any(|count| *count != 1) {
         return Err(LayoutError::InvalidTree);
+    }
+    for node in nodes.iter().filter(|node| node.kind == NodeKind::Grid) {
+        if !equal_fraction_tracks(node, PropertyKey::GridColumns) ||
+            !equal_fraction_tracks(node, PropertyKey::GridRows) {
+            return Err(LayoutError::UnsupportedGridTracks);
+        }
     }
 
     // Pass 1: constraints down.
@@ -547,8 +569,16 @@ pub(crate) fn compute_layout_nodes(
             } else {
                 text(node, PropertyKey::Align).unwrap_or("top_left")
             };
-            let offset_x = if is_pin { number(node, PropertyKey::OffsetX).unwrap_or(0.0) } else { 0.0 };
-            let offset_y = if is_pin { number(node, PropertyKey::OffsetY).unwrap_or(0.0) } else { 0.0 };
+            let (tuple_offset_x, tuple_offset_y) = match read_property(node, PropertyKey::Offset) {
+                Some(LayoutValue::Pair(x, y)) => (*x, *y),
+                _ => (0.0, 0.0),
+            };
+            let offset_x = if is_pin {
+                number(node, PropertyKey::OffsetX).unwrap_or(tuple_offset_x)
+            } else { 0.0 };
+            let offset_y = if is_pin {
+                number(node, PropertyKey::OffsetY).unwrap_or(tuple_offset_y)
+            } else { 0.0 };
             for child in children {
                 let (child_width, child_height) = sizes[*child];
                 let free_x = (width - horizontal_padding - child_width).max(0.0);
