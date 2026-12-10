@@ -529,8 +529,17 @@ fn node_kind(node: &LegacyNode, style: &ResolvedStyle, ctx: &mut ConversionConte
                 ctx.issue(&selector_for(node), IssueSeverity::ForceDeopt, "display:none requires Blink visibility / lifecycle semantics");
                 NodeKind::Box
             }
-            "inline" | "inline-block" | "contents" => NodeKind::Rich,
-            "block" | "flow-root" | "list-item" => NodeKind::Col,
+            "inline" | "inline-block" | "contents" => {
+                ctx.issue(&selector_for(node), IssueSeverity::ForceDeopt,
+                    format!("display:{display} depends on inline formatting and line breaking not represented by this snapshot"));
+                NodeKind::Rich
+            }
+            "list-item" => {
+                ctx.issue(&selector_for(node), IssueSeverity::ForceDeopt,
+                    "list-item marker generation must remain in Blink");
+                NodeKind::Col
+            }
+            "block" | "flow-root" => NodeKind::Col,
             _ => {
                 ctx.issue(&selector_for(node), IssueSeverity::Approx, format!("display:{display} is lowered to a block container"));
                 NodeKind::Col
