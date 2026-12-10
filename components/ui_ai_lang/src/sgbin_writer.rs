@@ -422,6 +422,33 @@ mod tests {
     }
 
     #[test]
+    fn boolean_signal_preserves_the_conditional_property_value() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.set_property(Property {
+            key: PropertyKey::Opacity,
+            value: PropertyValue::F32(0.5),
+            binding: BindingMode::Signal(0),
+        });
+        let mut document = ResolvedDocument::new(root);
+        document.signals.push(crate::Signal {
+            kind: crate::SignalKind::Bool,
+            easing: crate::EasingFunction::Linear,
+            source_signal: 0,
+            params: [0.0; 3],
+            current_value: 1.0,
+            string_value: None,
+        });
+        let bytes = write_sgbin(&document).expect("write");
+        let view = crate::sgbin::SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let property = view.properties_for(view.root().expect("root")).iter()
+            .find(|property| property.key == PropertyKey::Opacity).expect("opacity");
+        assert_eq!(property.value, crate::sgbin::PropertyValueView::Conditional {
+            signal: 0,
+            value: Box::new(crate::sgbin::PropertyValueView::F32(0.5)),
+        });
+    }
+
+    #[test]
     fn theme_token_refs_roundtrip_as_stringpool_descriptors() {
         let mut root = SceneNode::new(NodeKind::Col);
         root.set_property(Property {
