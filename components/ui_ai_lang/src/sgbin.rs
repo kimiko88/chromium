@@ -121,6 +121,8 @@ pub enum PropertyValueView<'a> {
     StringRef(&'a str),
     /// A property whose value is supplied by the signal table.
     SignalRef(u32),
+    /// A boolean signal conditionally enables a static property value.
+    Conditional { signal: u32, value: Box<PropertyValueView<'a>> },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertyView<'a> {
@@ -245,9 +247,42 @@ impl<'a> SceneGraphView<'a> {
             }
             let raw = slice(bytes, offset + 8, 8)?;
             let value = if binding_mode == 1 {
-                let signal = u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?);
-                if signal as usize >= signal_count { return Err(SgbinParseError::InvalidSignalIndex(signal)); }
-                PropertyValueView::SignalRef(signal)
+                let signal_index = u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?);
+                let signal = signals.get(signal_index as usize)
+                    .ok_or(SgbinParseError::InvalidSignalIndex(signal_index))?;
+                match signal.kind {
+                    1 => {
+                        let payload = &raw[4..8];
+                        let conditional_value = match tag {
+                            1 => {
+                                let value = f32::from_bits(u32::from_le_bytes(payload.try_into().map_err(|_| SgbinParseError::Truncated)?));
+                                if !value.is_finite() { return Err(SgbinParseError::InvalidPropertyTable); }
+                                PropertyValueView::F32(value)
+                            }
+                            4 => PropertyValueView::Rgba(u32::from_le_bytes(payload.try_into().map_err(|_| SgbinParseError::Truncated)?)),
+                            7 => {
+                                let token = u32::from_le_bytes(payload.try_into().map_err(|_| SgbinParseError::Truncated)?);
+                                if !theme_values.contains_key(&token) { return Err(SgbinParseError::InvalidThemeToken(token)); }
+                                PropertyValueView::TokenRef(token)
+                            }
+                            8 => {
+                                let string = u32::from_le_bytes(payload.try_into().map_err(|_| SgbinParseError::Truncated)?);
+                                PropertyValueView::StringRef(*strings.get(string as usize)
+                                    .ok_or(SgbinParseError::InvalidStringIndex(string))?)
+                            }
+                            _ => return Err(SgbinParseError::InvalidValueTag(tag)),
+                        };
+                        PropertyValueView::Conditional {
+                            signal: signal_index,
+                            value: Box::new(conditional_value),
+                        }
+                    }
+                    2 => {
+                        if tag != 1 { return Err(SgbinParseError::InvalidValueTag(tag)); }
+                        PropertyValueView::SignalRef(signal_index)
+                    }
+                    _ => return Err(SgbinParseError::InvalidSignalTable),
+                }
             } else {
                 match tag {
                     1 => {
