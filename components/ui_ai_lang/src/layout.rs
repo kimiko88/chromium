@@ -448,7 +448,7 @@ pub(crate) fn compute_layout_nodes(
             for child in &parent.children {
                 let child_node = &nodes[*child];
                 let base = if child_node.kind == NodeKind::Spacer {
-                    Some(0.0)
+                    Some(number(child_node, PropertyKey::SpacerMin).unwrap_or(0.0))
                 } else if row_parent {
                     number(child_node, PropertyKey::Width)
                         .or_else(|| number(child_node, PropertyKey::IntrinsicWidth))
