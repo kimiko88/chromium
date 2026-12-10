@@ -287,10 +287,10 @@ impl<'a> HybridScene<'a> {
                             LayoutValue::Number(signal.current_value)
                         }
                         BindingMode::Token => {
-                            let PropertyValue::TokenRef(index) = property.value else {
+                            let PropertyValue::TokenRef(index) = &property.value else {
                                 return Err(HybridError::InvalidThemeToken(u32::MAX));
                             };
-                            match self.base.resolve_theme_token(index).ok_or(HybridError::InvalidThemeToken(index))? {
+                            match self.base.resolve_theme_token(*index).ok_or(HybridError::InvalidThemeToken(*index))? {
                                 PropertyValueView::F32(value) => LayoutValue::Number(value),
                                 PropertyValueView::DimPair(a, b) => LayoutValue::Pair(a, b),
                                 PropertyValueView::StringRef(value) => LayoutValue::Text(value),
