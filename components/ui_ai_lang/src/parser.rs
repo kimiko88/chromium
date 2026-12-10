@@ -536,7 +536,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
         } else { match p.key{
             PropertyKey::Opacity=>matches!(&p.value,PropertyValue::F32(v) if (0.0..=1.0).contains(v)),
             PropertyKey::Grow|PropertyKey::Shrink|PropertyKey::Scale|PropertyKey::SpacerMin=>matches!(&p.value,PropertyValue::F32(v) if v.is_finite()&&*v>=0.0),
-            PropertyKey::Width|PropertyKey::Height|PropertyKey::MinWidth|PropertyKey::MaxWidth|PropertyKey::MinHeight|PropertyKey::MaxHeight|
+            PropertyKey::Width|PropertyKey::Height|PropertyKey::MinWidth|PropertyKey::MaxWidth|PropertyKey::MinHeight|PropertyKey::MaxHeight|PropertyKey::SpacerMin|
             PropertyKey::Gap|PropertyKey::ColumnGap|PropertyKey::RowGap|PropertyKey::Radius|PropertyKey::FontSize|PropertyKey::Z|
             PropertyKey::TranslateX|PropertyKey::TranslateY|PropertyKey::Rotate|PropertyKey::IntrinsicWidth|PropertyKey::IntrinsicHeight|
             PropertyKey::OffsetX|PropertyKey::OffsetY|PropertyKey::BackdropBlur|PropertyKey::SvgWidth|PropertyKey::SvgHeight|
@@ -688,6 +688,14 @@ mod tests{
         assert_eq!(props.len(),3);
         assert!(props.iter().any(|p|p.value==PropertyValue::F32(0.8) && p.binding==BindingMode::Literal));
         assert_eq!(doc.signals.len(),2);
+    }
+
+    #[test]
+    fn spacer_minimum_is_a_typed_dimension(){
+        let doc=parse_and_check(r#"row(w: 120px) { spacer(grow: 1, min: 12px) {} }"#).expect("typecheck");
+        let spacer=&doc.root.children[0];
+        assert!(spacer.props.iter().any(|property|
+            property.key==PropertyKey::SpacerMin && property.value==PropertyValue::String("12px".into())));
     }
 
     #[test]
