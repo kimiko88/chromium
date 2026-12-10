@@ -104,6 +104,8 @@ pub struct LegacyNode {
     pub children: Vec<LegacyNode>,
     pub intrinsic_size: Option<IntrinsicSize>,
     pub is_shadow_root: bool,
+    /// Current runtime pseudo states exported by Blink (for the initial snapshot).
+    pub current_pseudo_states: BTreeSet<PseudoState>,
 }
 impl LegacyNode {
     pub fn element(tag: impl Into<String>) -> Self {
@@ -111,6 +113,7 @@ impl LegacyNode {
             node_type: LegacyNodeType::Element, tag: tag.into(), id: None, classes: Vec::new(),
             attributes: BTreeMap::new(), text: None, declarations: Vec::new(),
             children: Vec::new(), intrinsic_size: None, is_shadow_root: false,
+            current_pseudo_states: BTreeSet::new(),
         }
     }
     pub fn text(value: impl Into<String>) -> Self {
@@ -404,6 +407,11 @@ fn css_property(name: &str, value: &str) -> Option<(PropertyKey, PropertyValue)>
         "line-clamp" => (PropertyKey::Lines, PropertyValue::F32(parse_number(value)?)),
         "border" => (PropertyKey::Border, PropertyValue::String(value.to_owned())),
         "box-shadow" => (PropertyKey::Shadow, PropertyValue::String(value.to_owned())),
+        "grid-template-columns" => (PropertyKey::GridColumns, PropertyValue::String(value.to_owned())),
+        "grid-template-rows" => (PropertyKey::GridRows, PropertyValue::String(value.to_owned())),
+        "object-fit" => (PropertyKey::Fit, PropertyValue::String(value.to_owned())),
+        "fill" => (PropertyKey::Background, PropertyValue::Rgba(parse_color(value)?)),
+        "stroke" => (PropertyKey::Color, PropertyValue::Rgba(parse_color(value)?)),
         "padding" => {
             let values: Vec<&str> = value.split_whitespace().collect();
             let lengths: Option<Vec<f32>> = values.iter().map(|part| parse_length(part)).collect();
@@ -497,8 +505,8 @@ fn add_normal_style(node: &mut SceneNode, style: &ResolvedStyle, ctx: &mut Conve
         let name = declaration.property.as_str();
         if matches!(name, "display" | "position" | "transform" | "overflow" | "backdrop-filter" |
             "float" | "table-layout" | "margin" | "margin-top" | "margin-right" |
-            "margin-bottom" | "margin-left" | "flex-direction" | "grid-template-columns" |
-            "grid-template-rows" | "content") {
+            "margin-bottom" | "margin-left" | "flex-direction" | "content" |
+            "opacity" | "z-index") {
             continue;
         }
         if let Some((key, value)) = css_property(name, &declaration.value) {
@@ -518,6 +526,7 @@ fn add_normal_style(node: &mut SceneNode, style: &ResolvedStyle, ctx: &mut Conve
 }
 
 fn pseudo_current(node: &LegacyNode, state: PseudoState) -> bool {
+    if node.current_pseudo_states.contains(&state) { return true; }
     match state {
         PseudoState::Disabled => node.attributes.contains_key("disabled"),
         PseudoState::Checked => node.attributes.contains_key("checked"),
@@ -660,7 +669,7 @@ fn gpu_wrappers(
         if let Some(inner) = filter.value.strip_prefix("blur(").and_then(|value| value.strip_suffix(')')) {
             if let Some(radius) = parse_length(inner) {
                 let mut wrapper = SceneNode::new(NodeKind::Effect);
-                append_property(&mut wrapper, PropertyKey::Radius, PropertyValue::F32(radius), BindingMode::Literal);
+                append_property(&mut wrapper, PropertyKey::BackdropBlur, PropertyValue::F32(radius), BindingMode::Literal);
                 wrapper.children.push(node);
                 node = wrapper;
             } else {
@@ -702,7 +711,7 @@ fn add_element_attributes(node: &mut SceneNode, legacy: &LegacyNode, ctx: &mut C
                 append_property(node, PropertyKey::Action, PropertyValue::String(action.clone()), BindingMode::Literal);
             }
             if let Some(method) = legacy.attributes.get("method") {
-                append_property(node, PropertyKey::InputKind, PropertyValue::String(method.to_ascii_lowercase()), BindingMode::Literal);
+                append_property(node, PropertyKey::FormMethod, PropertyValue::String(method.to_ascii_lowercase()), BindingMode::Literal);
             }
         }
         "input" | "textarea" | "select" => {
@@ -724,10 +733,8 @@ fn add_element_attributes(node: &mut SceneNode, legacy: &LegacyNode, ctx: &mut C
             if let Some(alt) = legacy.attributes.get("alt") {
                 append_property(node, PropertyKey::Alt, PropertyValue::String(alt.clone()), BindingMode::Literal);
             } else {
-                ctx.issue(&selector_for(legacy), IssueSeverity::Approx, "img has no alt attribute in the Blink snapshot");
-            }
-            if let Some(fit) = legacy.attributes.get("object-fit") {
-                append_property(node, PropertyKey::Fit, PropertyValue::String(fit.clone()), BindingMode::Literal);
+                ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
+                    "UI-AI img requires alt text; retain the legacy Blink subtree until accessibility metadata is supplied");
             }
         }
         "button" => {
@@ -832,6 +839,15 @@ fn convert_node(
         node.payload = legacy.attributes.get("d").cloned();
     }
     add_normal_style(&mut node, &style, ctx);
+    let semantic_role = match legacy.tag.to_ascii_lowercase().as_str() {
+        "main" => Some("main"), "nav" => Some("nav"), "header" => Some("header"),
+        "footer" => Some("footer"), "section" => Some("section"), "article" => Some("article"),
+        "aside" => Some("aside"), "ul" | "ol" => Some("list"), "li" => Some("item"),
+        _ => None,
+    };
+    if let Some(role) = semantic_role {
+        append_property(&mut node, PropertyKey::Role, PropertyValue::String(role.into()), BindingMode::Literal);
+    }
     add_element_attributes(&mut node, legacy, ctx);
     if let Some(intrinsic) = &legacy.intrinsic_size {
         if !intrinsic.width.is_finite() || !intrinsic.height.is_finite() {
@@ -963,7 +979,8 @@ fn extract_theme(root: &mut SceneNode, inherited: &mut Vec<ThemeToken>) {
 fn report_unsupported(index: &StylesheetIndex, ctx: &mut ConversionContext<'_>) {
     for construct in &index.unsupported {
         let severity = match construct.construct.as_str() {
-            "float" | ":has()" | "@container" | "Shadow-DOM" | "dynamic ::before" => IssueSeverity::ForceDeopt,
+            "float" | ":has()" | "@container" | "Shadow-DOM" | "dynamic ::before" |
+            "@keyframes" | "@keyframes complex" => IssueSeverity::ForceDeopt,
             _ => IssueSeverity::Approx,
         };
         ctx.issue(&construct.selector, severity, format!("{}: {}", construct.construct, construct.detail));
