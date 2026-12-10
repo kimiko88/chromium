@@ -426,7 +426,9 @@ fn css_property(name: &str, value: &str) -> Option<(PropertyKey, PropertyValue)>
             "flex-start" | "start" => "start", "flex-end" | "end" => "end",
             "center" => "center", "baseline" => "baseline", "stretch" => "stretch", _ => return None,
         }.into())),
-        "gap" | "row-gap" | "column-gap" => (PropertyKey::Gap, PropertyValue::F32(number()?)),
+        "gap" => (PropertyKey::Gap, PropertyValue::F32(number()?)),
+        "column-gap" => (PropertyKey::ColumnGap, PropertyValue::F32(number()?)),
+        "row-gap" => (PropertyKey::RowGap, PropertyValue::F32(number()?)),
         "background-color" | "color" => {
             let key = if name == "color" { PropertyKey::Color } else { PropertyKey::Background };
             (key, PropertyValue::Rgba(parse_color(value)?))
@@ -578,13 +580,6 @@ fn add_normal_style(node: &mut SceneNode, style: &ResolvedStyle, ctx: &mut Conve
         }
     }
     add_box_padding(node, style, ctx);
-    if let Some(inline) = style.normal.get("gap").or_else(|| style.normal.get("column-gap")).or_else(|| style.normal.get("row-gap")) {
-        if let Some(value) = parse_length(&inline.value) {
-            if !node.props.iter().any(|prop| prop.key == PropertyKey::Gap) {
-                append_property(node, PropertyKey::Gap, PropertyValue::F32(value), BindingMode::Literal);
-            }
-        }
-    }
 }
 
 fn pseudo_current(node: &LegacyNode, state: PseudoState) -> bool {
