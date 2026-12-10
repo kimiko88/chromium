@@ -70,7 +70,7 @@ pub enum PropertyKey {
     Direction = 41, IntrinsicWidth = 42, IntrinsicHeight = 43, Anchor = 44,
     OffsetX = 45, OffsetY = 46, Shadow = 47, NodeId = 48,
     GridColumns = 49, GridRows = 50, Role = 51, BackdropBlur = 52, FormMethod = 53,
-    ColumnGap = 54, RowGap = 55, TraitUse = 56, Condition = 57, Source = 58, TextAs = 59, Offset = 60, View = 61,
+    ColumnGap = 54, RowGap = 55, TraitUse = 56, Condition = 57, Source = 58, TextAs = 59, Offset = 60, View = 61, SpacerMin = 62, Blend = 63, OnClick = 64, OnHover = 65,
 }
 impl PropertyKey {
     pub fn from_raw(value: u16) -> Option<Self> {
@@ -91,7 +91,8 @@ impl PropertyKey {
             51 => Self::Role, 52 => Self::BackdropBlur, 53 => Self::FormMethod,
             54 => Self::ColumnGap, 55 => Self::RowGap,
             56 => Self::TraitUse, 57 => Self::Condition, 58 => Self::Source, 59 => Self::TextAs,
-            60 => Self::Offset, 61 => Self::View,
+            60 => Self::Offset, 61 => Self::View, 62 => Self::SpacerMin, 63 => Self::Blend,
+            64 => Self::OnClick, 65 => Self::OnHover,
             _ => return None,
         })
     }
@@ -116,7 +117,8 @@ impl PropertyKey {
             Self::GridColumns => "cols", Self::GridRows => "rows", Self::Role => "as",
             Self::BackdropBlur => "blur_backdrop", Self::FormMethod => "method",
             Self::ColumnGap => "column_gap", Self::RowGap => "row_gap",
-            Self::TraitUse => "use", Self::Condition => "condition", Self::Source => "src", Self::TextAs => "as", Self::Offset => "offset", Self::View => "view",
+            Self::TraitUse => "use", Self::Condition => "condition", Self::Source => "src", Self::TextAs => "as", Self::Offset => "offset", Self::View => "view", Self::SpacerMin => "min",
+            Self::Blend => "blend", Self::OnClick => "on_click", Self::OnHover => "on_hover",
         }
     }
 }
