@@ -308,6 +308,17 @@ pub(crate) fn compute_layout_nodes(
                 grid_column_sizes[column_index] = grid_column_sizes[column_index].max(child_width);
                 grid_row_sizes[row_index] = grid_row_sizes[row_index].max(child_height);
             }
+            // The converter admits only equal 1fr track definitions to this
+            // layout path. Equal tracks must start with equal intrinsic bases,
+            // not per-column/per-row maxima.
+            if text(node, PropertyKey::GridColumns).is_some() {
+                let max_track = grid_column_sizes.iter().copied().fold(0.0f32, f32::max);
+                grid_column_sizes.fill(max_track);
+            }
+            if text(node, PropertyKey::GridRows).is_some() {
+                let max_track = grid_row_sizes.iter().copied().fold(0.0f32, f32::max);
+                grid_row_sizes.fill(max_track);
+            }
         }
         let grid_intrinsic_width = grid_column_sizes.iter().sum::<f32>()
             + grid_column_gap * grid_columns.saturating_sub(1) as f32;
