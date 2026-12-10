@@ -84,11 +84,19 @@ fn read_property<'node, 'data>(
 ) -> Option<&'node LayoutValue<'data>> {
     node.props.iter().rev().find(|prop| prop.key == key).map(|prop| &prop.value)
 }
+fn parse_length_text(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let raw = value.strip_suffix("px").or_else(|| value.strip_suffix("dp"))
+        .or_else(|| value.strip_suffix("dip")).or_else(|| value.strip_suffix("pt"))?;
+    let parsed = raw.trim().parse::<f32>().ok()?;
+    parsed.is_finite().then_some(parsed)
+}
 fn number<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<f32> {
     match read_property(node, key)? {
         LayoutValue::Number(value) => Some(*value),
         LayoutValue::Pair(first, _second) if key == PropertyKey::IntrinsicWidth || key == PropertyKey::Width => Some(*first),
         LayoutValue::Pair(_first, second) if key == PropertyKey::IntrinsicHeight || key == PropertyKey::Height => Some(*second),
+        LayoutValue::Text(value) => parse_length_text(value),
         _ => None,
     }
 }
