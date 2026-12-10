@@ -665,6 +665,11 @@ fn apply_state_styles(
     for (state, declarations) in &style.pseudo {
         let key = format!("pseudo:{}:{}", state.source_name(), node.id.as_deref().unwrap_or(&node.tag));
         let signal = ctx.state_signal(key, pseudo_current(node, *state));
+        scene_node.props.push(Property {
+            key: PropertyKey::Condition,
+            value: PropertyValue::String(format!("{signal}:{}", state.source_name())),
+            binding: BindingMode::Literal,
+        });
         for declaration in declarations.values() {
             if let Some((property, value)) = css_property(&declaration.property, &declaration.value) {
                 append_property(scene_node, property, value, BindingMode::Signal(signal));
@@ -679,6 +684,11 @@ fn apply_state_styles(
         let signal = ctx.state_signal(signal_key, node.classes.iter().any(|value| value == class_name));
         ctx.class_state_map.bindings.push(ClassStateBinding {
             class_name: class_name.clone(), signal_index: signal, legacy_node_id: node.id.clone(),
+        });
+        scene_node.props.push(Property {
+            key: PropertyKey::Condition,
+            value: PropertyValue::String(format!("{signal}:class:{class_name}")),
+            binding: BindingMode::Literal,
         });
         for declaration in declarations.values() {
             if let Some((property, value)) = css_property(&declaration.property, &declaration.value) {
