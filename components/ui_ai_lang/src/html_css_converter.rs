@@ -520,9 +520,6 @@ fn horizontal_auto_mode(node: &LegacyNode, index: &StylesheetIndex) -> Option<&'
         (false, false) => None,
     }
 }
-fn auto_center_required(children: &[LegacyNode], index: &StylesheetIndex) -> bool {
-    children.iter().any(|child| horizontal_auto_mode(child, index).is_some())
-}
 
 fn is_supported_equal_grid_tracks(value: &str) -> bool {
     let value = value.trim();
@@ -671,14 +668,13 @@ fn apply_state_styles(
 
 fn margin_wrapper(node: SceneNode, style: &ResolvedStyle, suppress_right: bool, suppress_bottom: bool,
                   suppress_auto: bool, ctx: &mut ConversionContext<'_>, selector: &str) -> SceneNode {
-    let auto_lr = style.normal.get("margin-left").map(|d| d.value.trim()) == Some("auto") &&
-        style.normal.get("margin-right").map(|d| d.value.trim()) == Some("auto");
+    let auto_left = style.normal.get("margin-left").map(|d| d.value.trim()) == Some("auto");
+    let auto_right = style.normal.get("margin-right").map(|d| d.value.trim()) == Some("auto");
     let names = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
     for name in names {
         if let Some(declaration) = style.normal.get(name) {
-            let is_supported_auto = auto_lr && suppress_auto &&
-                (name == "margin-left" || name == "margin-right") &&
-                declaration.value.trim() == "auto";
+            let is_supported_auto = suppress_auto &&
+                ((name == "margin-left" && auto_left) || (name == "margin-right" && auto_right));
             if parse_length(&declaration.value).is_none() && !is_supported_auto {
                 ctx.issue(selector, IssueSeverity::ForceDeopt,
                     format!("{name}: {} cannot be represented by border-box spacing", declaration.value));
@@ -686,7 +682,7 @@ fn margin_wrapper(node: SceneNode, style: &ResolvedStyle, suppress_right: bool, 
             }
         }
     }
-    if auto_lr && !suppress_auto {
+    if (auto_left || auto_right) && !suppress_auto {
         ctx.issue(selector, IssueSeverity::ForceDeopt,
             "auto horizontal margins were not attached to a convertible layout parent");
         return node;
