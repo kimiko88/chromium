@@ -828,63 +828,15 @@ fn gpu_wrappers(
     }
 
     if let Some(position) = style.normal.get("position").map(|d| d.value.as_str()) {
-        if position == "sticky" {
-            ctx.issue(selector, IssueSeverity::ForceDeopt,
-                "position:sticky depends on scroll-container constraints and is not equivalent to a static pin");
-        } else if position == "fixed" || position == "absolute" {
-            if !legacy_position_context_is_valid(position, position_context) {
-                ctx.issue(selector, IssueSeverity::ForceDeopt,
-                    "Blink snapshot did not export the viewport / nearest containing-block identity");
-            } else {
-                // Inset values must be resolved absolute lengths. Auto on one
-                // edge is allowed, but CSS static-position fallback is not.
-                let inset_names = ["top", "right", "bottom", "left"];
-                let mut insets = [None; 4];
-                let mut valid = true;
-                for (index, name) in inset_names.iter().enumerate() {
-                    if let Some(declaration) = style.normal.get(*name) {
-                        let value = declaration.value.trim();
-                        if value == "auto" { continue; }
-                        match parse_length(value) {
-                            Some(length) => insets[index] = Some(length),
-                            None => {
-                                valid = false;
-                                ctx.issue(selector, IssueSeverity::ForceDeopt,
-                                    format!("position inset {name}: {value} is not an absolute length"));
-                            }
-                        }
-                    }
-                }
-                let has_horizontal = insets[1].is_some() || insets[3].is_some();
-                let has_vertical = insets[0].is_some() || insets[2].is_some();
-                if !has_horizontal || !has_vertical {
-                    ctx.issue(selector, IssueSeverity::ForceDeopt,
-                        "positioned element lacks a resolvable inset on both axes");
-                } else if valid {
-                    let top = insets[0];
-                    let right = insets[1];
-                    let bottom = insets[2];
-                    let left = insets[3];
-                    let anchor = match (top.is_some(), right.is_some(), bottom.is_some(), left.is_some()) {
-                        (true, _, _, true) => "top_left", (true, true, _, _) => "top_right",
-                        (_, _, true, true) => "bottom_left", (_, true, true, _) => "bottom_right",
-                        (true, _, _, _) => "top_left", (_, true, _, _) => "top_right",
-                        (_, _, true, _) => "bottom_left", (_, _, _, true) => "bottom_right",
-                        _ => "center",
-                    };
-                    let mut pin = SceneNode::new(NodeKind::Pin);
-                    append_property(&mut pin, PropertyKey::Anchor,
-                        PropertyValue::String(anchor.into()), BindingMode::Literal);
-                    append_property(&mut pin, PropertyKey::OffsetX,
-                        PropertyValue::F32(left.or_else(|| right.map(|value| -value)).unwrap_or(0.0)), BindingMode::Literal);
-                    append_property(&mut pin, PropertyKey::OffsetY,
-                        PropertyValue::F32(top.or_else(|| bottom.map(|value| -value)).unwrap_or(0.0)), BindingMode::Literal);
-                    pin.children.push(node);
-                    let mut layer = SceneNode::new(NodeKind::Layer);
-                    layer.children.push(pin);
-                    node = layer;
-                }
-            }
+        if matches!(position, "fixed" | "absolute" | "sticky") {
+            let context_known = legacy_position_context_is_valid(position, position_context);
+            let reason = match (position, context_known) {
+                ("fixed", true) => "fixed positioning still needs root-viewport hoisting in the Blink/scene-graph bridge",
+                ("absolute", true) => "absolute positioning still needs relocation to the exact containing-block node",
+                ("sticky", _) => "sticky positioning depends on scroll-container constraints and scroll-time updates",
+                _ => "Blink did not export the viewport / containing-block context",
+            };
+            ctx.issue(selector, IssueSeverity::ForceDeopt, reason);
         }
     }
     node
