@@ -1245,7 +1245,8 @@ fn report_unsupported(index: &StylesheetIndex, ctx: &mut ConversionContext<'_>) 
     for construct in &index.unsupported {
         let severity = match construct.construct.as_str() {
             "float" | ":has()" | "@container" | "Shadow-DOM" | "dynamic ::before" |
-            "@keyframes" | "@keyframes complex" => IssueSeverity::ForceDeopt,
+            "@keyframes" | "@keyframes complex" | "dynamic-state-selectors" |
+            "computed-style-only-snapshot" => IssueSeverity::ForceDeopt,
             _ => IssueSeverity::Approx,
         };
         ctx.issue(&construct.selector, severity, format!("{}: {}", construct.construct, construct.detail));
