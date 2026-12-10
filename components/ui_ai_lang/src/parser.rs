@@ -467,7 +467,7 @@ impl Parser {
             }
             p.binding=BindingMode::Signal(signal);node.props.push(p);
         }
-        node.props.push(Property{key:PropertyKey::Condition,value:PropertyValue::String(name.into()),binding:BindingMode::Signal(signal)});
+        node.props.push(Property{key:PropertyKey::Condition,value:PropertyValue::String(format!("{signal}:{name}")),binding:BindingMode::Literal});
         Ok(())
     }
     fn node(&mut self,depth:usize)->Result<SceneNode,ParseError>{
@@ -729,6 +729,21 @@ mod tests{
             .map(|p|p.value.clone()),Some(PropertyValue::String("h1".into())));
         assert!(parse_and_check(r#"col(as: h1) {}"#).is_err());
         assert!(parse_and_check(r#"box(on_click: "save") {}"#).is_err());
+    }
+
+    #[test]
+    fn canonical_source_roundtrips_pseudo_and_existing_signal_conditions(){
+        let doc=parse_and_check(r#"
+            state menu_open: bool = false
+            col(id: "menu") {
+                box(opacity: 1.0) @hover { opacity: 0.6 } @signal($menu_open) { opacity: 0.3 } {}
+            }
+        "#).expect("parse");
+        let source=doc.format_canonical_source();
+        assert!(source.contains("@hover"));
+        assert!(source.contains("@signal($signal_0)") || source.contains("@signal($signal_1)"));
+        let reparsed=parse_and_check(&source).expect("roundtrip");
+        assert_eq!(reparsed.root.children.len(),1);
     }
 
     #[test]
