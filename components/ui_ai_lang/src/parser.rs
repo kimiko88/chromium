@@ -328,7 +328,7 @@ impl Parser {
         // pin offsets and SVG view boxes. Grid track arrays remain ordered
         // whitespace-separated track expressions.
         if matches!(key,PropertyKey::GridColumns|PropertyKey::GridRows) {
-            if let PropertyValue::DimPair(a,b)=value {
+            if let PropertyValue::DimPair(a,b)=&value {
                 value=PropertyValue::String(format!("{a}px {b}px"));
             }
         }
@@ -565,7 +565,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
     match node.kind{
         NodeKind::Layer|NodeKind::Transform|NodeKind::Clip|NodeKind::Effect|NodeKind::Interact|NodeKind::Pin if node.children.len()!=1=>
             return Err(err(None,"transparent wrapper must have exactly one child".into())),
-        NodeKind::Text|NodeKind::Input|NodeKind::Image|NodeKind::Button|NodeKind::Path|NodeKind::Spacer if !node.children.is_empty()=>
+        NodeKind::Text|NodeKind::Input|NodeKind::Image|NodeKind::Path|NodeKind::Spacer if !node.children.is_empty()=>
             return Err(err(None,"leaf node cannot contain children".into())),
         NodeKind::Image if node.payload.is_none()||!node.props.iter().any(|p|p.key==PropertyKey::Alt)=>
             return Err(err(None,"img requires src and alt".into())),
