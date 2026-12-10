@@ -58,6 +58,7 @@ pub enum HybridError {
     InvalidSignalIndex(u32),
     InvalidSignalValue(u32),
     InvalidThemeToken(u32),
+    InvalidSignalKind,
     OverlayIdSpaceExhausted,
     RootCannotBeHidden,
     NestedOverlayChildren,
@@ -249,33 +250,60 @@ impl<'a> HybridScene<'a> {
         }
     }
 
+    fn base_layout_value<'b>(
+        &'b self,
+        value: &PropertyValueView<'a>,
+    ) -> Result<Option<LayoutValue<'b>>, HybridError> {
+        match value {
+            PropertyValueView::F32(value) => Ok(Some(LayoutValue::Number(*value))),
+            PropertyValueView::DimPair(a, b) => Ok(Some(LayoutValue::Pair(*a, *b))),
+            PropertyValueView::StringRef(value) => Ok(Some(LayoutValue::Text(value))),
+            PropertyValueView::Rgba(_) => Ok(None),
+            PropertyValueView::TokenRef(index) => {
+                let value = self.base.resolve_theme_token(*index)
+                    .ok_or(HybridError::InvalidThemeToken(*index))?;
+                self.base_layout_value(&value)
+            }
+            PropertyValueView::SignalRef(index) => {
+                let signal = self.base.signals().get(*index as usize)
+                    .ok_or(HybridError::InvalidSignalIndex(*index))?;
+                if signal.kind != 2 { return Err(HybridError::InvalidSignalKind); }
+                Ok(Some(LayoutValue::Number(signal.current_value)))
+            }
+            PropertyValueView::Conditional { signal, value } => {
+                let signal = self.base.signals().get(*signal as usize)
+                    .ok_or(HybridError::InvalidSignalIndex(*signal))?;
+                if signal.kind != 1 { return Err(HybridError::InvalidSignalKind); }
+                if signal.current_value == 0.0 { return Ok(None); }
+                self.base_layout_value(value)
+            }
+        }
+    }
+
+    fn overlay_layout_value<'b>(
+        &'b self,
+        value: &'b PropertyValue,
+    ) -> Result<Option<LayoutValue<'b>>, HybridError> {
+        match value {
+            PropertyValue::F32(value) => Ok(Some(LayoutValue::Number(*value))),
+            PropertyValue::DimPair(a, b) => Ok(Some(LayoutValue::Pair(*a, *b))),
+            PropertyValue::String(value) => Ok(Some(LayoutValue::Text(value.as_str()))),
+            PropertyValue::Rgba(_) => Ok(None),
+            PropertyValue::TokenRef(index) => {
+                let value = self.base.resolve_theme_token(*index)
+                    .ok_or(HybridError::InvalidThemeToken(*index))?;
+                self.base_layout_value(&value)
+            }
+        }
+    }
+
     fn layout_node<'b>(&'b self, reference: NodeRef) -> Result<(NodeKind, Vec<LayoutProperty<'b>>), HybridError> {
         match reference {
             NodeRef::Base(index) => {
                 let node = self.base.node(index).ok_or(HybridError::BaseNodeOutOfRange(index))?;
                 let mut props = Vec::new();
                 for property in self.base.properties_for(node) {
-                    let value = match &property.value {
-                        PropertyValueView::F32(value) => LayoutValue::Number(*value),
-                        PropertyValueView::DimPair(a, b) => LayoutValue::Pair(*a, *b),
-                        PropertyValueView::StringRef(value) => LayoutValue::Text(value),
-                        PropertyValueView::SignalRef(signal) => {
-                            let current = self.base.signals().get(*signal as usize)
-                                .ok_or(HybridError::InvalidSignalIndex(*signal))?
-                                .current_value;
-                            LayoutValue::Number(current)
-                        }
-                        PropertyValueView::TokenRef(index) => {
-                            match self.base.resolve_theme_token(*index).ok_or(HybridError::InvalidThemeToken(*index))? {
-                                PropertyValueView::F32(value) => LayoutValue::Number(value),
-                                PropertyValueView::DimPair(a, b) => LayoutValue::Pair(a, b),
-                                PropertyValueView::StringRef(value) => LayoutValue::Text(value),
-                                PropertyValueView::SignalRef(_) | PropertyValueView::TokenRef(_) |
-                                PropertyValueView::Rgba(_) => continue,
-                            }
-                        }
-                        PropertyValueView::Rgba(_) => continue,
-                    };
+                    let Some(value) = self.base_layout_value(&property.value)? else { continue; };
                     props.push(LayoutProperty { key: property.key, value });
                 }
                 Ok((node.kind, props))
@@ -288,30 +316,31 @@ impl<'a> HybridScene<'a> {
                         BindingMode::Signal(index) => {
                             let signal = self.overlay_signals.get(index as usize)
                                 .ok_or(HybridError::InvalidSignalIndex(index))?;
-                            LayoutValue::Number(signal.current_value)
+                            match signal.kind {
+                                1 => {
+                                    if signal.current_value == 0.0 { continue; }
+                                    self.overlay_layout_value(&property.value)?
+                                }
+                                2 => Some(LayoutValue::Number(signal.current_value)),
+                                _ => return Err(HybridError::InvalidSignalKind),
+                            }
                         }
                         BindingMode::Token => {
                             let PropertyValue::TokenRef(index) = &property.value else {
                                 return Err(HybridError::InvalidThemeToken(u32::MAX));
                             };
-                            match self.base.resolve_theme_token(*index).ok_or(HybridError::InvalidThemeToken(*index))? {
-                                PropertyValueView::F32(value) => LayoutValue::Number(value),
-                                PropertyValueView::DimPair(a, b) => LayoutValue::Pair(a, b),
-                                PropertyValueView::StringRef(value) => LayoutValue::Text(value),
-                                PropertyValueView::SignalRef(_) | PropertyValueView::TokenRef(_) |
-                                PropertyValueView::Rgba(_) => continue,
-                            }
+                            let value = self.base.resolve_theme_token(*index)
+                                .ok_or(HybridError::InvalidThemeToken(*index))?;
+                            self.base_layout_value(&value)?
                         }
-                        BindingMode::Literal => match &property.value {
-                            PropertyValue::F32(value) => LayoutValue::Number(*value),
-                            PropertyValue::DimPair(a, b) => LayoutValue::Pair(*a, *b),
-                            PropertyValue::String(value) => LayoutValue::Text(value.as_str()),
-                            PropertyValue::TokenRef(index) => {
-                                return Err(HybridError::InvalidThemeToken(*index));
+                        BindingMode::Literal => {
+                            if matches!(&property.value, PropertyValue::TokenRef(_)) {
+                                return Err(HybridError::InvalidThemeToken(u32::MAX));
                             }
-                            PropertyValue::Rgba(_) => continue,
+                            self.overlay_layout_value(&property.value)?
                         }
                     };
+                    let Some(value) = value else { continue; };
                     props.push(LayoutProperty { key: property.key, value });
                 }
                 Ok((node.kind, props))
