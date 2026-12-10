@@ -406,10 +406,10 @@ mod tests {
         let view = crate::sgbin::SceneGraphView::parse_zero_copy(&bytes).expect("parse");
         let property = view.properties_for(view.root().expect("root")).iter()
             .find(|property| property.key == PropertyKey::Pad).expect("pad");
-        let crate::sgbin::PropertyValueView::TokenRef(token_index) = property.value else {
+        let crate::sgbin::PropertyValueView::TokenRef(token_index) = &property.value else {
             panic!("expected token reference");
         };
-        assert_eq!(view.resolve_theme_token(token_index),
+        assert_eq!(view.resolve_theme_token(*token_index),
             Some(crate::sgbin::PropertyValueView::DimPair(4.0, 8.0)));
         assert_eq!(view.theme_token_descriptors().count(), 1);
     }
