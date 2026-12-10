@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -25,6 +26,7 @@
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_view.h"
+#include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
 namespace blink {
@@ -109,26 +111,18 @@ std::string ComputedCssValue(CSSStyleDeclaration& declaration,
   return ToUtf8(value);
 }
 
-bool AddIntrinsicBounds(const Node& node,
-                        SnapshotWriter& writer,
-                        uint8_t* flags) {
+bool ReadIntrinsicBounds(const Node& node,
+                         float* width,
+                         float* height) {
   LayoutObject* layout = node.GetLayoutObject();
   if (!layout)
-    return true;
+    return false;
 
   const gfx::RectF bounds = layout->AbsoluteBoundingBoxRectF();
-  const float width = bounds.width();
-  const float height = bounds.height();
-  if (!std::isfinite(width) || !std::isfinite(height) ||
-      width < 0.0f || height < 0.0f) {
-    writer.failed = true;
-    return false;
-  }
-
-  *flags |= 0b0000'0010;
-  writer.F32(width);
-  writer.F32(height);
-  return true;
+  *width = bounds.width();
+  *height = bounds.height();
+  return std::isfinite(*width) && std::isfinite(*height) &&
+         *width >= 0.0f && *height >= 0.0f;
 }
 
 bool AppendNode(const Node& node,
@@ -152,45 +146,16 @@ bool AppendNode(const Node& node,
   std::vector<std::pair<std::string, std::string>> declarations;
   std::vector<const Node*> children;
   uint8_t flags = 0;
-
-  if (is_text) {
-    tag = "#text";
-    text = ToUtf8(node.textContent());
-  } else {
-    const Element& element = To<Element>(node);
-    tag = element.localName().Utf8();
-    if (ShadowRoot* shadow_root = element.GetShadowRoot()) {
-      flags |= 0b0000'0001;
-    }
-
-    for (const char* name : kAttributes) {
-      const AtomicString& value = element.getAttribute(AtomicString(name));
-      if (!value.IsNull())
-        attributes.emplace_back(name, value.Utf8());
-    }
-
-    Persistent<CSSComputedStyleDeclaration> computed =
-        MakeGarbageCollected<CSSComputedStyleDeclaration>(
-            const_cast<Element*>(&element));
-    CSSStyleDeclaration* style = computed.Get();
-    for (const char* property_name : kComputedProperties) {
-      std::string value = ComputedCssValue(*style, property_name);
-      if (!value.empty())
-        declarations.emplace_back(property_name, std::move(value));
-    }
-
-    for (Node* child = node.firstChild(); child; child = child->nextSibling()) {
-      if (child->IsElementNode() || child->IsTextNode())
-        children.push_back(child);
-    }
-  }
-
-  if (attributes.size() > std::numeric_limits<uint16_t>::max() ||
-      declarations.size() > std::numeric_limits<uint16_t>::max() ||
-      children.size() > std::numeric_limits<uint16_t>::max()) {
+  float intrinsic_width = 0.0f;
+  float intrinsic_height = 0.0f;
+  const bool has_intrinsic = ReadIntrinsicBounds(
+      node, &intrinsic_width, &intrinsic_height);
+  if (node.GetLayoutObject() && !has_intrinsic) {
     writer.failed = true;
     return false;
   }
+  if (has_intrinsic)
+    flags |= 0b0000'0010;
 
   writer.U8(is_text ? 2 : 1);
   writer.U8(flags);
@@ -199,22 +164,9 @@ bool AppendNode(const Node& node,
   writer.U16(static_cast<uint16_t>(children.size()));
   if (!writer.String(tag) || !writer.String(text))
     return false;
-
-  if (!is_text || node.GetLayoutObject()) {
-    if (!AddIntrinsicBounds(node, writer, &flags))
-      return false;
-    // The flags byte precedes intrinsic dimensions. Patch it after the bounds
-    // helper determines whether a LayoutObject had a valid measurement.
-    const size_t flags_offset = writer.bytes.size() -
-        (attributes.size() * 0);  // Keep the write position explicit below.
-    (void)flags_offset;
-  }
-
-  // BDS1's intrinsic flag must be known before its optional float pair. The
-  // node type/attributes are emitted below by a precomputed second pass.
-  // This method is rebuilt with the actual intrinsic presence before output.
-  if (!attributes.empty() || !declarations.empty() || !children.empty()) {
-    // All payload records are appended after the optional measurement.
+  if (has_intrinsic) {
+    writer.F32(intrinsic_width);
+    writer.F32(intrinsic_height);
   }
 
   for (const auto& attribute : attributes) {
@@ -240,7 +192,6 @@ bool BuildSnapshot(Document& document, std::vector<uint8_t>* snapshot) {
   // This export happens on Blink's owning sequence. It asks Blink to update
   // style and layout before reading computed values and intrinsic bounds.
   document.UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
-  document.UpdateStyleAndLayoutTree();
 
   SnapshotWriter writer;
   writer.bytes.resize(kBdsHeaderBytes, 0);
