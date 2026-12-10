@@ -288,16 +288,17 @@ pub(crate) fn compute_layout_nodes(
                 })
             } else if column_parent {
                 number(parent, PropertyKey::Height).or_else(|| {
-                    (constraints[index].max_h < 16_777_216.0).then_some(constraints[index].max_h)
+                    (constraints[index].min_h == constraints[index].max_h)
+                        .then_some(constraints[index].max_h)
                 })
             } else {
                 None
             }.ok_or(LayoutError::UnsupportedGrow)?;
 
             let (pad_before, pad_after) = if row_parent {
-                (pad_h, pad_h)
+                (pad_left, pad_right)
             } else {
-                (pad_v, pad_v)
+                (pad_top, pad_bottom)
             };
             let available = (main_extent - pad_before - pad_after
                 - main_gap * parent.children.len().saturating_sub(1) as f32).max(0.0);
@@ -349,12 +350,12 @@ pub(crate) fn compute_layout_nodes(
             if child_align != "stretch" { continue; }
             if row_parent && number(parent, PropertyKey::Height).is_some() &&
                 number(child_node, PropertyKey::Height).is_none() {
-                let target = (number(parent, PropertyKey::Height).unwrap_or(0.0) - pad_v - pad_v).max(0.0);
+                let target = (number(parent, PropertyKey::Height).unwrap_or(0.0) - pad_top - pad_bottom).max(0.0);
                 child_constraints_list[position].min_h = target;
                 child_constraints_list[position].max_h = target;
             } else if column_parent && number(parent, PropertyKey::Width).is_some() &&
                 number(child_node, PropertyKey::Width).is_none() {
-                let target = (number(parent, PropertyKey::Width).unwrap_or(0.0) - pad_h - pad_h).max(0.0);
+                let target = (number(parent, PropertyKey::Width).unwrap_or(0.0) - pad_left - pad_right).max(0.0);
                 child_constraints_list[position].min_w = target;
                 child_constraints_list[position].max_w = target;
             }
