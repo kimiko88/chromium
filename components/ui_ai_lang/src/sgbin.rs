@@ -1,0 +1,292 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#![forbid(unsafe_code)]
+
+//! Validating, zero-copy SGBIN reader.
+//!
+//! The byte buffer remains borrowed for the lifetime of the view. Small index
+//! vectors are materialized to make preorder traversal and child lookup O(1).
+
+use crate::NodeKind;
+
+const HEADER_BYTES: usize = 32;
+const NODE_BYTES: usize = 32;
+const PROP_BYTES: usize = 16;
+const SIGNAL_BYTES: usize = 32;
+const NONE_INDEX: u32 = u32::MAX;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SgbinParseError {
+    Truncated,
+    BadMagic,
+    UnsupportedVersion(u16, u16),
+    InvalidTotalLength,
+    MisalignedSection,
+    InvalidSectionOrder,
+    InvalidStringPool,
+    InvalidUtf8,
+    InvalidSignalTable,
+    InvalidPropertyTable,
+    InvalidNodeArena,
+    UnknownNodeKind(u16),
+    UnknownPropertyKey(u16),
+    InvalidValueTag(u16),
+    InvalidBindingMode(u32),
+    InvalidStringIndex(u32),
+    InvalidSignalIndex(u32),
+    InvalidPropertyRange,
+    InvalidSubtreeSize,
+    InvalidChildCount,
+}
+
+fn slice(bytes: &[u8], start: usize, len: usize) -> Result<&[u8], SgbinParseError> {
+    let end = start.checked_add(len).ok_or(SgbinParseError::Truncated)?;
+    bytes.get(start..end).ok_or(SgbinParseError::Truncated)
+}
+fn u16_at(bytes: &[u8], offset: usize) -> Result<u16, SgbinParseError> {
+    Ok(u16::from_le_bytes(slice(bytes, offset, 2)?.try_into().map_err(|_| SgbinParseError::Truncated)?))
+}
+fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, SgbinParseError> {
+    Ok(u32::from_le_bytes(slice(bytes, offset, 4)?.try_into().map_err(|_| SgbinParseError::Truncated)?))
+}
+fn u64_at(bytes: &[u8], offset: usize) -> Result<u64, SgbinParseError> {
+    Ok(u64::from_le_bytes(slice(bytes, offset, 8)?.try_into().map_err(|_| SgbinParseError::Truncated)?))
+}
+fn f32_at(bytes: &[u8], offset: usize) -> Result<f32, SgbinParseError> {
+    Ok(f32::from_bits(u32_at(bytes, offset)?))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropertyValueView<'a> {
+    F32(f32),
+    Rgba(u32),
+    DimPair(f32, f32),
+    TokenRef(u32),
+    StringRef(&'a str),
+    /// A property whose value is supplied by the signal table.
+    SignalRef(u32),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropertyView<'a> {
+    pub key: crate::PropertyKey,
+    pub binding_mode: u32,
+    pub value: PropertyValueView<'a>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SignalView {
+    pub kind: u8,
+    pub easing: u8,
+    pub source_signal: u32,
+    pub params: [f32; 3],
+    pub current_value: f32,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeView<'a> {
+    pub kind: NodeKind,
+    pub flags: u16,
+    pub prop_start: u32,
+    pub prop_count: u16,
+    pub children: Vec<usize>,
+    pub subtree_bytes: u32,
+    pub payload: Option<&'a str>,
+    pub signal_bind_idx: Option<u32>,
+}
+
+/// An immutable view over validated SGBIN bytes.
+pub struct SceneGraphView<'a> {
+    bytes: &'a [u8],
+    nodes: Vec<NodeView<'a>>,
+    properties: Vec<PropertyView<'a>>,
+    signals: Vec<SignalView>,
+    strings: Vec<&'a str>,
+}
+
+impl<'a> SceneGraphView<'a> {
+    pub fn parse_zero_copy(bytes: &'a [u8]) -> Result<Self, SgbinParseError> {
+        if bytes.len() < HEADER_BYTES { return Err(SgbinParseError::Truncated); }
+        if &bytes[..4] != b"SGB1" { return Err(SgbinParseError::BadMagic); }
+        let major = u16_at(bytes, 4)?;
+        let minor = u16_at(bytes, 6)?;
+        if major != 1 || minor != 0 { return Err(SgbinParseError::UnsupportedVersion(major, minor)); }
+
+        let root_offset = u32_at(bytes, 12)? as usize;
+        let string_offset = u32_at(bytes, 16)? as usize;
+        let signal_offset = u32_at(bytes, 20)? as usize;
+        let prop_offset = u32_at(bytes, 24)? as usize;
+        let total = u32_at(bytes, 28)? as usize;
+        if total != bytes.len() || total < HEADER_BYTES { return Err(SgbinParseError::InvalidTotalLength); }
+        if [root_offset, string_offset, signal_offset, prop_offset].iter().any(|offset| offset % 8 != 0) {
+            return Err(SgbinParseError::MisalignedSection);
+        }
+        if string_offset != HEADER_BYTES || string_offset > signal_offset ||
+            signal_offset > prop_offset || prop_offset > root_offset || root_offset > total {
+            return Err(SgbinParseError::InvalidSectionOrder);
+        }
+
+        // Decode the string index without copying the UTF-8 data.
+        let string_count = u32_at(bytes, string_offset)? as usize;
+        let table_start = string_offset.checked_add(8).ok_or(SgbinParseError::InvalidStringPool)?;
+        let table_bytes = string_count.checked_mul(8).ok_or(SgbinParseError::InvalidStringPool)?;
+        let table_end = table_start.checked_add(table_bytes).ok_or(SgbinParseError::InvalidStringPool)?;
+        if table_end > signal_offset { return Err(SgbinParseError::InvalidStringPool); }
+        let mut strings = Vec::with_capacity(string_count);
+        for index in 0..string_count {
+            let entry = table_start + index * 8;
+            let relative = u32_at(bytes, entry)? as usize;
+            let len = u32_at(bytes, entry + 4)? as usize;
+            let absolute = string_offset.checked_add(relative).ok_or(SgbinParseError::InvalidStringPool)?;
+            if absolute < table_end || absolute.checked_add(len).ok_or(SgbinParseError::InvalidStringPool)? > signal_offset {
+                return Err(SgbinParseError::InvalidStringPool);
+            }
+            let value = std::str::from_utf8(slice(bytes, absolute, len)?).map_err(|_| SgbinParseError::InvalidUtf8)?;
+            strings.push(value);
+        }
+
+        // Table counts are derived from adjacent header offsets; no hidden count field exists.
+        let signal_bytes = prop_offset - signal_offset;
+        if signal_bytes % SIGNAL_BYTES != 0 { return Err(SgbinParseError::InvalidSignalTable); }
+        let signal_count = signal_bytes / SIGNAL_BYTES;
+        let mut signals = Vec::with_capacity(signal_count);
+        for index in 0..signal_count {
+            let offset = signal_offset + index * SIGNAL_BYTES;
+            let kind = bytes[offset];
+            let easing = bytes[offset + 1];
+            if !(1..=3).contains(&kind) || easing > 2 { return Err(SgbinParseError::InvalidSignalTable); }
+            signals.push(SignalView {
+                kind, easing, source_signal: u32_at(bytes, offset + 4)?,
+                params: [f32_at(bytes, offset + 8)?, f32_at(bytes, offset + 12)?, f32_at(bytes, offset + 16)?],
+                current_value: f32_at(bytes, offset + 20)?,
+            });
+        }
+
+        let prop_bytes = root_offset - prop_offset;
+        if prop_bytes % PROP_BYTES != 0 { return Err(SgbinParseError::InvalidPropertyTable); }
+        let prop_count = prop_bytes / PROP_BYTES;
+        let mut raw_props = Vec::with_capacity(prop_count);
+        for index in 0..prop_count {
+            let offset = prop_offset + index * PROP_BYTES;
+            let raw_key = u16_at(bytes, offset)?;
+            let key = crate::PropertyKey::from_raw(raw_key).ok_or(SgbinParseError::UnknownPropertyKey(raw_key))?;
+            let tag = u16_at(bytes, offset + 2)?;
+            let binding_mode = u32_at(bytes, offset + 4)?;
+            if binding_mode > 2 { return Err(SgbinParseError::InvalidBindingMode(binding_mode)); }
+            let raw = slice(bytes, offset + 8, 8)?;
+            let value = if binding_mode == 1 {
+                let signal = u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?);
+                if signal as usize >= signal_count { return Err(SgbinParseError::InvalidSignalIndex(signal)); }
+                PropertyValueView::SignalRef(signal)
+            } else {
+                match tag {
+                    1 => PropertyValueView::F32(f32::from_bits(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?))),
+                    4 => PropertyValueView::Rgba(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?)),
+                    5 => PropertyValueView::DimPair(
+                        f32::from_bits(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?)),
+                        f32::from_bits(u32::from_le_bytes(raw[4..8].try_into().map_err(|_| SgbinParseError::Truncated)?)),
+                    ),
+                    7 => PropertyValueView::TokenRef(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?)),
+                    8 => {
+                        let string = u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?);
+                        PropertyValueView::StringRef(*strings.get(string as usize).ok_or(SgbinParseError::InvalidStringIndex(string))?)
+                    }
+                    _ => return Err(SgbinParseError::InvalidValueTag(tag)),
+                }
+            };
+            raw_props.push(PropertyView { key, binding_mode, value });
+        }
+
+        let arena_bytes = total - root_offset;
+        if arena_bytes == 0 || arena_bytes % NODE_BYTES != 0 { return Err(SgbinParseError::InvalidNodeArena); }
+        let node_count = arena_bytes / NODE_BYTES;
+        let mut raw_nodes = Vec::with_capacity(node_count);
+        for index in 0..node_count {
+            let offset = root_offset + index * NODE_BYTES;
+            let raw_kind = u16_at(bytes, offset)?;
+            let kind = NodeKind::from_raw(raw_kind).ok_or(SgbinParseError::UnknownNodeKind(raw_kind))?;
+            let flags = u16_at(bytes, offset + 2)?;
+            let prop_start = u32_at(bytes, offset + 4)?;
+            let node_prop_count = u16_at(bytes, offset + 8)?;
+            let child_count = u32_at(bytes, offset + 12)? as usize;
+            let subtree_bytes = u32_at(bytes, offset + 16)?;
+            let payload_index = u32_at(bytes, offset + 20)?;
+            let signal_index = u32_at(bytes, offset + 24)?;
+            let prop_end = (prop_start as usize).checked_add(node_prop_count as usize)
+                .ok_or(SgbinParseError::InvalidPropertyRange)?;
+            if prop_end > raw_props.len() { return Err(SgbinParseError::InvalidPropertyRange); }
+            if subtree_bytes < NODE_BYTES as u32 || subtree_bytes % NODE_BYTES as u32 != 0 ||
+                subtree_bytes as usize > arena_bytes - index * NODE_BYTES {
+                return Err(SgbinParseError::InvalidSubtreeSize);
+            }
+            let payload = if payload_index == NONE_INDEX { None } else {
+                Some(*strings.get(payload_index as usize).ok_or(SgbinParseError::InvalidStringIndex(payload_index))?)
+            };
+            let signal_bind_idx = if signal_index == NONE_INDEX { None } else {
+                if signal_index as usize >= signal_count { return Err(SgbinParseError::InvalidSignalIndex(signal_index)); }
+                Some(signal_index)
+            };
+            raw_nodes.push((kind, flags, prop_start, node_prop_count, child_count, subtree_bytes, payload, signal_bind_idx));
+        }
+
+        if raw_nodes[0].5 as usize != arena_bytes { return Err(SgbinParseError::InvalidSubtreeSize); }
+        let mut nodes = Vec::with_capacity(node_count);
+        for index in 0..node_count {
+            let (kind, flags, prop_start, prop_count, child_count, subtree_bytes, payload, signal_bind_idx) = raw_nodes[index];
+            let mut children = Vec::with_capacity(child_count);
+            let mut cursor = index + 1;
+            for _ in 0..child_count {
+                if cursor >= node_count { return Err(SgbinParseError::InvalidChildCount); }
+                children.push(cursor);
+                let child_bytes = raw_nodes[cursor].5 as usize;
+                if child_bytes % NODE_BYTES != 0 { return Err(SgbinParseError::InvalidSubtreeSize); }
+                cursor = cursor.checked_add(child_bytes / NODE_BYTES).ok_or(SgbinParseError::InvalidChildCount)?;
+            }
+            if cursor.checked_sub(index).and_then(|count| count.checked_mul(NODE_BYTES)) != Some(subtree_bytes as usize) {
+                return Err(SgbinParseError::InvalidSubtreeSize);
+            }
+            nodes.push(NodeView { kind, flags, prop_start, prop_count, children, subtree_bytes, payload, signal_bind_idx });
+        }
+
+        Ok(Self { bytes, nodes, properties: raw_props, signals, strings })
+    }
+
+    pub fn bytes(&self) -> &'a [u8] { self.bytes }
+    pub fn nodes(&self) -> &[NodeView<'a>] { &self.nodes }
+    pub fn root(&self) -> Option<&NodeView<'a>> { self.nodes.first() }
+    pub fn node(&self, index: usize) -> Option<&NodeView<'a>> { self.nodes.get(index) }
+    pub fn properties(&self) -> &[PropertyView<'a>] { &self.properties }
+    pub fn properties_for(&self, node: &NodeView<'a>) -> &[PropertyView<'a>] {
+        let start = node.prop_start as usize;
+        let end = start + node.prop_count as usize;
+        &self.properties[start..end]
+    }
+    pub fn signals(&self) -> &[SignalView] { &self.signals }
+    pub fn strings(&self) -> &[&'a str] { &self.strings }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{NodeKind, ResolvedDocument, SceneNode};
+    use crate::sgbin_writer::write_sgbin;
+    use super::*;
+
+    #[test]
+    fn rejects_bad_magic_and_truncated_header() {
+        assert_eq!(SceneGraphView::parse_zero_copy(&[0; 8]).err(), Some(SgbinParseError::Truncated));
+        let mut bytes = vec![0; HEADER_BYTES];
+        assert_eq!(SceneGraphView::parse_zero_copy(&bytes).err(), Some(SgbinParseError::BadMagic));
+        bytes[..4].copy_from_slice(b"SGB1");
+    }
+
+    #[test]
+    fn parsed_view_borrows_original_buffer_and_indexes_children() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        root.children.push(SceneNode::new(NodeKind::Text).with_payload("snapshot"));
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        assert_eq!(view.bytes().as_ptr(), bytes.as_ptr());
+        assert_eq!(view.nodes().len(), 2);
+        assert_eq!(view.root().expect("root").children, vec![1]);
+        assert_eq!(view.node(1).expect("child").payload, Some("snapshot"));
+    }
+}
