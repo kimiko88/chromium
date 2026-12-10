@@ -253,6 +253,19 @@ rust_static_library("xml_ffi") {
   cxx_deps = [ "//third_party/blink/renderer/platform/wtf" ]
 }
 
+rust_static_library("ui_ai_blink_ffi") {
+  # The unsafe allowance is confined to the CXX-generated FFI boundary.
+  crate_name = "ui_ai_blink_ffi"
+  allow_unsafe = true
+  crate_root = "ui_ai/bridge.rs"
+  sources = [ crate_root ]
+  cxx_bindings = [ crate_root ]
+  deps = [
+    "//components/ui_ai_lang:ui_ai_lang",
+    "//third_party/rust/cxx/v1:lib",
+  ]
+}
+
 component("core") {
   output_name = "blink_core"
 
@@ -262,6 +275,8 @@ component("core") {
   sources = [
     "core_initializer.cc",
     "core_initializer.h",
+    "ui_ai/blink_scene_snapshot_builder.cc",
+    "ui_ai/blink_scene_snapshot_builder.h",
   ]
 
   sources += blink_core_sources_bindings
@@ -406,6 +421,7 @@ component("core") {
     ":generate_eventhandler_names",
     ":make_deprecation_info",
     ":xml_ffi",
+    ":ui_ai_blink_ffi",
     "//base",
     "//components/paint_preview/common",
     "//components/performance_manager/public/mojom:mojom_blink",
