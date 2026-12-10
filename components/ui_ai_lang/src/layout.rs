@@ -81,7 +81,7 @@ fn read_property<'node, 'data>(
     node: &'node LayoutNode<'data>,
     key: PropertyKey,
 ) -> Option<&'node LayoutValue<'data>> {
-    node.props.iter().find(|prop| prop.key == key).map(|prop| &prop.value)
+    node.props.iter().rev().find(|prop| prop.key == key).map(|prop| &prop.value)
 }
 fn number<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<f32> {
     match read_property(node, key)? {
