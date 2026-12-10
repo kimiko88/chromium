@@ -535,7 +535,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             matches!(&p.value,PropertyValue::TokenRef(_))
         } else { match p.key{
             PropertyKey::Opacity=>matches!(&p.value,PropertyValue::F32(v) if (0.0..=1.0).contains(v)),
-            PropertyKey::Grow|PropertyKey::Shrink|PropertyKey::Scale=>matches!(&p.value,PropertyValue::F32(v) if v.is_finite()&&*v>=0.0),
+            PropertyKey::Grow|PropertyKey::Shrink|PropertyKey::Scale|PropertyKey::SpacerMin=>matches!(&p.value,PropertyValue::F32(v) if v.is_finite()&&*v>=0.0),
             PropertyKey::Width|PropertyKey::Height|PropertyKey::MinWidth|PropertyKey::MaxWidth|PropertyKey::MinHeight|PropertyKey::MaxHeight|
             PropertyKey::Gap|PropertyKey::ColumnGap|PropertyKey::RowGap|PropertyKey::Radius|PropertyKey::FontSize|PropertyKey::Z|
             PropertyKey::TranslateX|PropertyKey::TranslateY|PropertyKey::Rotate|PropertyKey::IntrinsicWidth|PropertyKey::IntrinsicHeight|
@@ -560,7 +560,8 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             PropertyKey::TextAs|PropertyKey::Direction|PropertyKey::Role|PropertyKey::Anchor|
             PropertyKey::Fit|PropertyKey::InputKind|PropertyKey::Name|PropertyKey::Placeholder|
             PropertyKey::Alt|PropertyKey::Action|PropertyKey::Border|PropertyKey::Shadow|
-            PropertyKey::PathData|PropertyKey::FormMethod=>
+            PropertyKey::PathData|PropertyKey::FormMethod|PropertyKey::Blend|
+            PropertyKey::OnClick|PropertyKey::OnHover=>
                 matches!(&p.value,PropertyValue::String(_)),
             _=>matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(_)|PropertyValue::Rgba(_)),
         }};
@@ -573,6 +574,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             PropertyKey::Fit=>string_value.is_some_and(|v|["cover","contain","fill"].contains(&v)),
             PropertyKey::InputKind=>string_value.is_some_and(|v|["text","email","password","number","checkbox"].contains(&v)),
             PropertyKey::FormMethod=>string_value.is_some_and(|v|["get","post"].contains(&v)),
+            PropertyKey::Blend=>string_value.is_some_and(|v|["normal","multiply","screen"].contains(&v)),
             PropertyKey::Role=>string_value.is_some_and(|v|["main","nav","header","footer","section","article","aside","list","item"].contains(&v)),
             _=>true,
         };
@@ -627,6 +629,7 @@ fn property_key(s:&str)->Option<PropertyKey>{
         "shadow"=>PropertyKey::Shadow,"id"=>PropertyKey::NodeId,"cols"=>PropertyKey::GridColumns,"rows"=>PropertyKey::GridRows,
         "as"=>PropertyKey::TextAs,"blur_backdrop"=>PropertyKey::BackdropBlur,"method"=>PropertyKey::FormMethod,"use"=>PropertyKey::TraitUse,
         "src"=>PropertyKey::Source,"href"=>PropertyKey::Action,"offset"=>PropertyKey::Offset,"view"=>PropertyKey::View,
+        "min"=>PropertyKey::SpacerMin,"blend"=>PropertyKey::Blend,"on_click"=>PropertyKey::OnClick,"on_hover"=>PropertyKey::OnHover,
         _=>return None,
     })
 }
