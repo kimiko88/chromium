@@ -58,6 +58,7 @@ pub enum LayoutError {
     InvalidSignalKind,
     UnsupportedGrow,
     UnsupportedGridTracks,
+    UnsupportedLengthUnit,
     NonFiniteMeasurement,
 }
 
@@ -245,12 +246,44 @@ fn layout_value_from_view<'data>(
     }
 }
 
+fn geometry_property(key: PropertyKey) -> bool {
+    matches!(key,
+        PropertyKey::Width | PropertyKey::Height |
+        PropertyKey::MinWidth | PropertyKey::MaxWidth |
+        PropertyKey::MinHeight | PropertyKey::MaxHeight |
+        PropertyKey::Gap | PropertyKey::ColumnGap | PropertyKey::RowGap |
+        PropertyKey::Pad | PropertyKey::Radius |
+        PropertyKey::TranslateX | PropertyKey::TranslateY |
+        PropertyKey::OffsetX | PropertyKey::OffsetY |
+        PropertyKey::BackdropBlur |
+        PropertyKey::IntrinsicWidth | PropertyKey::IntrinsicHeight)
+}
+
+fn validate_layout_value(key: PropertyKey, value: &LayoutValue<'_>) -> Result<(), LayoutError> {
+    match (key, value) {
+        (PropertyKey::Pad, LayoutValue::Text(text)) => {
+            if parse_padding_text(text).is_none() {
+                return Err(LayoutError::UnsupportedLengthUnit);
+            }
+        }
+        (key, LayoutValue::Text(text)) if geometry_property(key) => {
+            let text = text.trim();
+            if text != "auto" && parse_length_text(text).is_none() {
+                return Err(LayoutError::UnsupportedLengthUnit);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn from_view<'view, 'data>(view: &'view SceneGraphView<'data>) -> Result<Vec<LayoutNode<'data>>, LayoutError> {
     let mut result = Vec::with_capacity(view.nodes().len());
     for node in view.nodes() {
         let mut props = Vec::new();
         for prop in view.properties_for(node) {
             let Some(value) = layout_value_from_view(view, &prop.value)? else { continue; };
+            validate_layout_value(prop.key, &value)?;
             props.push(LayoutProperty { key: prop.key, value });
         }
         result.push(LayoutNode { kind: node.kind, props, children: node.children.clone() });
@@ -317,6 +350,76 @@ pub(crate) fn compute_layout_nodes(
         let column_parent = is_column(parent);
         let main_gap = gap(parent, row_parent);
         let mut child_constraints_list = vec![child_constraints; parent.children.len()];
+
+        // Grid tracks are resolved in constraints-down. The supported subset
+        // is equal 1fr tracks; when the parent is auto-sized, each child must
+        // expose a definite/intrinsic base on that axis, otherwise this subset
+        // cannot be measured without a speculative second layout pass.
+        if parent.kind == NodeKind::Grid && !parent.children.is_empty() {
+            let columns = grid_column_count(parent, parent.children.len());
+            let rows = grid_row_count(parent, parent.children.len(), columns);
+            let col_gap = number(parent, PropertyKey::ColumnGap)
+                .or_else(|| number(parent, PropertyKey::Gap)).unwrap_or(0.0).max(0.0);
+            let row_gap = number(parent, PropertyKey::RowGap)
+                .or_else(|| number(parent, PropertyKey::Gap)).unwrap_or(0.0).max(0.0);
+
+            let mut max_intrinsic_width = 0.0f32;
+            let mut max_intrinsic_height = 0.0f32;
+            for child in &parent.children {
+                let child_node = &nodes[*child];
+                let width = number(child_node, PropertyKey::Width)
+                    .or_else(|| number(child_node, PropertyKey::IntrinsicWidth))
+                    .or_else(|| (child_node.kind == NodeKind::Spacer).then_some(0.0));
+                let height = number(child_node, PropertyKey::Height)
+                    .or_else(|| number(child_node, PropertyKey::IntrinsicHeight))
+                    .or_else(|| (child_node.kind == NodeKind::Spacer).then_some(0.0));
+                max_intrinsic_width = max_intrinsic_width.max(width.ok_or(LayoutError::UnsupportedGridTracks)?);
+                max_intrinsic_height = max_intrinsic_height.max(height.ok_or(LayoutError::UnsupportedGridTracks)?);
+            }
+
+            let definite_width = number(parent, PropertyKey::Width).or_else(|| {
+                (constraints[index].min_w == constraints[index].max_w)
+                    .then_some(constraints[index].max_w)
+            });
+            let definite_height = number(parent, PropertyKey::Height).or_else(|| {
+                (constraints[index].min_h == constraints[index].max_h)
+                    .then_some(constraints[index].max_h)
+            });
+            let track_width = if let Some(extent) = definite_width {
+                (extent - pad_left - pad_right - col_gap * columns.saturating_sub(1) as f32)
+                    .max(0.0) / columns as f32
+            } else {
+                max_intrinsic_width
+            };
+            let track_height = if let Some(extent) = definite_height {
+                (extent - pad_top - pad_bottom - row_gap * rows.saturating_sub(1) as f32)
+                    .max(0.0) / rows as f32
+            } else {
+                max_intrinsic_height
+            };
+            if !track_width.is_finite() || !track_height.is_finite() {
+                return Err(LayoutError::NonFiniteMeasurement);
+            }
+
+            for (position, child) in parent.children.iter().enumerate() {
+                let child_node = &nodes[*child];
+                let column = position % columns;
+                let row = (position / columns).min(rows - 1);
+                let child_align = text(child_node, PropertyKey::Align)
+                    .or_else(|| text(parent, PropertyKey::Align)).unwrap_or("stretch");
+                let stretch = child_align == "stretch";
+                let child_constraints = &mut child_constraints_list[position];
+                if stretch && number(child_node, PropertyKey::Width).is_none() {
+                    child_constraints.min_w = track_width;
+                    child_constraints.max_w = track_width;
+                }
+                if stretch && number(child_node, PropertyKey::Height).is_none() {
+                    child_constraints.min_h = track_height;
+                    child_constraints.max_h = track_height;
+                }
+                let _ = (column, row);
+            }
+        }
 
         let total_grow = parent.children.iter()
             .map(|child| grow_weight(&nodes[*child])).sum::<f32>();
@@ -450,11 +553,13 @@ pub(crate) fn compute_layout_nodes(
             // The converter admits only equal 1fr track definitions to this
             // layout path. Equal tracks must start with equal intrinsic bases,
             // not per-column/per-row maxima.
-            if text(node, PropertyKey::GridColumns).is_some() {
+            if text(node, PropertyKey::GridColumns).is_some() ||
+                number(node, PropertyKey::GridColumns).is_some() {
                 let max_track = grid_column_sizes.iter().copied().fold(0.0f32, f32::max);
                 grid_column_sizes.fill(max_track);
             }
-            if text(node, PropertyKey::GridRows).is_some() {
+            if text(node, PropertyKey::GridRows).is_some() ||
+                number(node, PropertyKey::GridRows).is_some() {
                 let max_track = grid_row_sizes.iter().copied().fold(0.0f32, f32::max);
                 grid_row_sizes.fill(max_track);
             }
@@ -518,15 +623,7 @@ pub(crate) fn compute_layout_nodes(
                 for row_before in 0..row_index {
                     y += grid_row_sizes[row_before] + extra_height;
                 }
-                let cell_width = grid_column_sizes[column_index] + extra_width;
-                let cell_height = grid_row_sizes[row_index] + extra_height;
-                let (mut child_width, mut child_height) = sizes[*child];
-                if number(&nodes[*child], PropertyKey::Width).is_none() {
-                    child_width = cell_width;
-                }
-                if number(&nodes[*child], PropertyKey::Height).is_none() {
-                    child_height = cell_height;
-                }
+                let (child_width, child_height) = sizes[*child];
                 boxes[*child] = LayoutBox {
                     node_index: *child, x, y, width: child_width, height: child_height,
                 };
