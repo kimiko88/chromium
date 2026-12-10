@@ -66,7 +66,7 @@ impl CascadePriority {
             self.specificity.id,
             self.specificity.class_attr_pseudo,
             self.specificity.tag,
-            self.layer_order,
+            if self.important { self.layer_order.saturating_neg() } else { self.layer_order },
             self.source_order,
         )
     }
@@ -89,6 +89,14 @@ pub struct MatchedDeclaration {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IntrinsicSize { pub width: f32, pub height: f32 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PositionContext {
+    /// Fixed coordinates are relative to the document viewport.
+    Viewport,
+    /// Absolute coordinates are relative to this node's nearest positioned ancestor.
+    ContainingBlock,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LegacyNodeType { Element, Text }
 
@@ -106,6 +114,8 @@ pub struct LegacyNode {
     pub is_shadow_root: bool,
     /// Current runtime pseudo states exported by Blink (for the initial snapshot).
     pub current_pseudo_states: BTreeSet<PseudoState>,
+    /// Exported by Blink only when the containing block / viewport is known.
+    pub position_context: Option<PositionContext>,
 }
 impl LegacyNode {
     pub fn element(tag: impl Into<String>) -> Self {
@@ -113,7 +123,7 @@ impl LegacyNode {
             node_type: LegacyNodeType::Element, tag: tag.into(), id: None, classes: Vec::new(),
             attributes: BTreeMap::new(), text: None, declarations: Vec::new(),
             children: Vec::new(), intrinsic_size: None, is_shadow_root: false,
-            current_pseudo_states: BTreeSet::new(),
+            current_pseudo_states: BTreeSet::new(), position_context: None,
         }
     }
     pub fn text(value: impl Into<String>) -> Self {
@@ -709,6 +719,18 @@ fn parse_transform(value: &str) -> Option<Vec<Property>> {
     Some(props)
 }
 
+fn legacy_position_context_is_valid(
+    position: &str,
+    expected: Option<PositionContext>,
+    context: Option<PositionContext>,
+) -> bool {
+    match (position, expected, context) {
+        ("fixed", Some(PositionContext::Viewport), Some(PositionContext::Viewport)) => true,
+        ("absolute", Some(PositionContext::ContainingBlock), Some(PositionContext::ContainingBlock)) => true,
+        _ => false,
+    }
+}
+
 fn gpu_wrappers(
     mut node: SceneNode,
     style: &ResolvedStyle,
@@ -768,24 +790,73 @@ fn gpu_wrappers(
     }
 
     if let Some(position) = style.normal.get("position").map(|d| d.value.as_str()) {
-        if matches!(position, "fixed" | "sticky" | "absolute") {
-            let top = style.normal.get("top").and_then(|d| parse_length(&d.value));
-            let right = style.normal.get("right").and_then(|d| parse_length(&d.value));
-            let bottom = style.normal.get("bottom").and_then(|d| parse_length(&d.value));
-            let left = style.normal.get("left").and_then(|d| parse_length(&d.value));
-            let anchor = match (top.is_some(), right.is_some(), bottom.is_some(), left.is_some()) {
-                (true, _, _, true) => "top_left", (true, true, _, _) => "top_right",
-                (_, _, true, true) => "bottom_left", (_, true, true, _) => "bottom_right",
-                _ => "center",
+        if position == "sticky" {
+            ctx.issue(selector, IssueSeverity::ForceDeopt,
+                "position:sticky depends on scroll-container constraints and is not equivalent to a static pin");
+        } else if position == "fixed" || position == "absolute" {
+            let expected_context = if position == "fixed" {
+                Some(PositionContext::Viewport)
+            } else {
+                Some(PositionContext::ContainingBlock)
             };
-            let mut pin = SceneNode::new(NodeKind::Pin);
-            append_property(&mut pin, PropertyKey::Anchor, PropertyValue::String(anchor.into()), BindingMode::Literal);
-            append_property(&mut pin, PropertyKey::OffsetX, PropertyValue::F32(left.or_else(|| right.map(|v| -v)).unwrap_or(0.0)), BindingMode::Literal);
-            append_property(&mut pin, PropertyKey::OffsetY, PropertyValue::F32(top.or_else(|| bottom.map(|v| -v)).unwrap_or(0.0)), BindingMode::Literal);
-            pin.children.push(node);
-            let mut layer = SceneNode::new(NodeKind::Layer);
-            layer.children.push(pin);
-            node = layer;
+            if expected_context != None && expected_context != Some(PositionContext::Viewport)
+                && expected_context != Some(PositionContext::ContainingBlock) {
+                ctx.issue(selector, IssueSeverity::ForceDeopt, "positioning context is unsupported");
+            } else if expected_context != None {
+                // Validate that every provided inset is an absolute length or auto.
+                let inset_names = ["top", "right", "bottom", "left"];
+                let mut insets = [None; 4];
+                let mut valid = true;
+                for (index, name) in inset_names.iter().enumerate() {
+                    if let Some(declaration) = style.normal.get(*name) {
+                        let value = declaration.value.trim();
+                        if value == "auto" { continue; }
+                        match parse_length(value) {
+                            Some(length) => insets[index] = Some(length),
+                            None => {
+                                valid = false;
+                                ctx.issue(selector, IssueSeverity::ForceDeopt,
+                                    format!("position inset {name}: {value} is not an absolute length"));
+                            }
+                        }
+                    }
+                }
+                let has_horizontal = insets[1].is_some() || insets[3].is_some();
+                let has_vertical = insets[0].is_some() || insets[2].is_some();
+                let context_matches = legacy_position_context_is_valid(position, expected_context, None);
+                if !context_matches {
+                    ctx.issue(selector, IssueSeverity::ForceDeopt,
+                        "Blink snapshot did not export the viewport / nearest containing-block identity");
+                } else if !has_horizontal || !has_vertical {
+                    ctx.issue(selector, IssueSeverity::ForceDeopt,
+                        "positioned element lacks a resolvable inset on both axes");
+                } else if valid {
+                    let top = insets[0];
+                    let right = insets[1];
+                    let bottom = insets[2];
+                    let left = insets[3];
+                    let anchor = match (top.is_some(), right.is_some(), bottom.is_some(), left.is_some()) {
+                        (true, _, _, true) => "top_left", (true, true, _, _) => "top_right",
+                        (_, _, true, true) => "bottom_left", (_, true, true, _) => "bottom_right",
+                        (true, _, _, _) => "top_left", (_, true, _, _) => "top_right",
+                        (_, _, true, _) => "bottom_left", (_, _, _, true) => "bottom_right",
+                        _ => "center",
+                    };
+                    let mut pin = SceneNode::new(NodeKind::Pin);
+                    append_property(&mut pin, PropertyKey::Anchor,
+                        PropertyValue::String(anchor.into()), BindingMode::Literal);
+                    append_property(&mut pin, PropertyKey::OffsetX,
+                        PropertyValue::F32(left.or_else(|| right.map(|value| -value)).unwrap_or(0.0)), BindingMode::Literal);
+                    append_property(&mut pin, PropertyKey::OffsetY,
+                        PropertyValue::F32(top.or_else(|| bottom.map(|value| -value)).unwrap_or(0.0)), BindingMode::Literal);
+                    pin.children.push(node);
+                    let mut layer = SceneNode::new(NodeKind::Layer);
+                    layer.children.push(pin);
+                    node = layer;
+                }
+            } else {
+                ctx.issue(selector, IssueSeverity::ForceDeopt, "positioning context is unavailable");
+            }
         }
     }
     node
