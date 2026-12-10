@@ -21,7 +21,7 @@ const HEADER_BYTES: usize = 20;
 const FLAG_COMPUTED_STYLE_ONLY: u32 = 1 << 0;
 const MAX_NODES: u32 = 1_000_000;
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
-const MAX_CHILDREN: u16 = 65_535;
+const MAX_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BlinkWireError {
@@ -93,7 +93,6 @@ impl ParseState {
         let attr_count = reader.u16()?;
         let declaration_count = reader.u16()?;
         let child_count = reader.u16()?;
-        if child_count > MAX_CHILDREN { return Err(BlinkWireError::LimitExceeded); }
         let has_intrinsic = flags & 0b0000_0010 != 0;
         let tag = reader.string()?;
         let text = reader.string()?;
@@ -180,6 +179,7 @@ impl ParseState {
 /// then child records recursively. All strings are u32-length-prefixed UTF-8.
 pub fn convert_blink_snapshot_wire(bytes: &[u8]) -> Result<BlinkWireResult, BlinkWireError> {
     if bytes.len() < HEADER_BYTES { return Err(BlinkWireError::Truncated); }
+    if bytes.len() > MAX_SNAPSHOT_BYTES { return Err(BlinkWireError::LimitExceeded); }
     if &bytes[..4] != b"BDS1" { return Err(BlinkWireError::BadMagic); }
     let major = u16::from_le_bytes([bytes[4], bytes[5]]);
     let minor = u16::from_le_bytes([bytes[6], bytes[7]]);
