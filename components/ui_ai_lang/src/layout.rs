@@ -94,8 +94,39 @@ fn text<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<&'a str> {
     match read_property(node, key)? { LayoutValue::Text(value) => Some(value), _ => None }
 }
 fn clamp(value: f32, min: f32, max: f32) -> f32 { value.max(min).min(max) }
-fn gap(node: &LayoutNode<'_>) -> f32 {
-    number(node, PropertyKey::Gap).unwrap_or(0.0).max(0.0)
+fn gap(node: &LayoutNode<'_>, row_axis: bool) -> f32 {
+    let value = if row_axis {
+        number(node, PropertyKey::ColumnGap).or_else(|| number(node, PropertyKey::Gap))
+    } else {
+        number(node, PropertyKey::RowGap).or_else(|| number(node, PropertyKey::Gap))
+    };
+    value.unwrap_or(0.0).max(0.0)
+}
+fn grid_column_count(node: &LayoutNode<'_>, child_count: usize) -> usize {
+    if child_count == 0 { return 1; }
+    let raw = text(node, PropertyKey::GridColumns).unwrap_or("1").trim();
+    let count = if let Some(inner) = raw.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
+        inner.split(',').next().unwrap_or("1").trim().parse::<usize>().unwrap_or(1)
+    } else {
+        raw.split_whitespace().count().max(1)
+    };
+    count.max(1).min(child_count)
+}
+fn grid_row_count(node: &LayoutNode<'_>, child_count: usize, columns: usize) -> usize {
+    if child_count == 0 { return 1; }
+    if let Some(raw) = text(node, PropertyKey::GridRows) {
+        let raw = raw.trim();
+        let count = if let Some(inner) = raw.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
+            inner.split(',').next().unwrap_or("1").trim().parse::<usize>().unwrap_or(0)
+        } else {
+            raw.split_whitespace().count()
+        };
+        if count > 0 { return count.max(1).min(child_count); }
+    }
+    child_count.div_ceil(columns).max(1)
+}
+fn grow_weight(node: &LayoutNode<'_>) -> f32 {
+    number(node, PropertyKey::Grow).unwrap_or(0.0).max(0.0)
 }
 fn parse_padding_text(value: &str) -> Option<(f32, f32, f32, f32)> {
     let values: Option<Vec<f32>> = value.split_whitespace().map(|part| {
@@ -122,14 +153,14 @@ fn padding(node: &LayoutNode<'_>) -> (f32, f32, f32, f32) {
 }
 fn is_row(node: &LayoutNode<'_>) -> bool {
     match node.kind {
-        NodeKind::Row => true,
+        NodeKind::Row | NodeKind::Rich => true,
         NodeKind::Flex => text(node, PropertyKey::Direction) == Some("row"),
         _ => false,
     }
 }
 fn is_column(node: &LayoutNode<'_>) -> bool {
     match node.kind {
-        NodeKind::Col | NodeKind::Form | NodeKind::Prose => true,
+        NodeKind::Box | NodeKind::Col | NodeKind::Form | NodeKind::Prose => true,
         NodeKind::Flex => text(node, PropertyKey::Direction) != Some("row"),
         _ => false,
     }
