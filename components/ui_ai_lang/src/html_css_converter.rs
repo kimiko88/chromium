@@ -533,6 +533,18 @@ fn horizontal_auto_mode(node: &LegacyNode, index: &StylesheetIndex) -> Option<&'
     }
 }
 
+fn has_main_axis_basis(node: &LegacyNode, index: &StylesheetIndex, row: bool) -> bool {
+    if node.node_type == LegacyNodeType::Text {
+        return node.intrinsic_size.is_some();
+    }
+    let mut report = ConversionReport::default();
+    let style = resolve_style(node, index, &mut report);
+    let dimension = if row { "width" } else { "height" };
+    style.normal.get(dimension).and_then(|declaration| parse_length(&declaration.value)).is_some()
+        || node.intrinsic_size.as_ref().is_some_and(|size|
+            if row { size.width.is_finite() } else { size.height.is_finite() })
+}
+
 fn is_supported_equal_grid_tracks(value: &str) -> bool {
     let value = value.trim();
     if let Some(inner) = value.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
@@ -1052,6 +1064,19 @@ fn convert_node(
                 "non-default flex-shrink requires the flex shrink algorithm");
         }
     }
+    for property in ["flex-basis", "flex-wrap", "order", "align-content"] {
+        if let Some(declaration) = style.normal.get(property) {
+            let is_default = match property {
+                "flex-wrap" => declaration.value == "nowrap",
+                "order" => declaration.value == "0",
+                _ => false,
+            };
+            if !is_default {
+                ctx.issue(&declaration.selector, IssueSeverity::ForceDeopt,
+                    format!("{property}: {} requires flex line/order distribution not implemented here", declaration.value));
+            }
+        }
+    }
     for property in ["overflow", "overflow-x", "overflow-y"] {
         if let Some(declaration) = style.normal.get(property) {
             if !matches!(declaration.value.as_str(), "visible" | "hidden" | "clip") {
@@ -1127,6 +1152,16 @@ fn convert_node(
         ctx.issue(&selector, IssueSeverity::Info, "uniform sibling margin was lowered to row-gap");
     }
     for (child_index, child) in legacy.children.iter().enumerate() {
+        let mut child_report = ConversionReport::default();
+        let child_style = resolve_style(child, ctx.stylesheet_index, &mut child_report);
+        let has_grow = child_style.normal.get("flex-grow")
+            .and_then(|declaration| parse_number(&declaration.value)).is_some_and(|weight| weight > 0.0);
+        let has_auto_margin = horizontal_auto_mode(child, ctx.stylesheet_index).is_some();
+        if (row_parent || col_parent) && (has_grow || has_auto_margin) &&
+            !has_main_axis_basis(child, ctx.stylesheet_index, row_parent) {
+            ctx.issue(&selector, IssueSeverity::ForceDeopt,
+                "flex grow/auto-margin allocation needs a Blink intrinsic or explicit main-axis base size for each child");
+        }
         let auto_mode = horizontal_auto_mode(child, ctx.stylesheet_index);
         let can_align_auto = auto_mode.is_some() && (row_parent || col_parent);
         let leading_spacer = row_parent && matches!(auto_mode, Some("center" | "end"));
