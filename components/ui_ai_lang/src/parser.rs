@@ -742,8 +742,8 @@ mod tests{
             }
         "#).expect("parse");
         let source=doc.format_canonical_source();
-        assert!(source.contains("@hover"));
-        assert!(source.contains("@signal($signal_0)") || source.contains("@signal($signal_1)"));
+        assert!(source.contains("@signal($signal_0)"));
+        assert!(source.contains("condition: hover"));
         let reparsed=parse_and_check(&source).expect("roundtrip");
         assert_eq!(reparsed.root.children.len(),1);
     }
