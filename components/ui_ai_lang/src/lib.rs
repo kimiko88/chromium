@@ -66,6 +66,7 @@ pub enum PropertyKey {
     Direction = 41, IntrinsicWidth = 42, IntrinsicHeight = 43, Anchor = 44,
     OffsetX = 45, OffsetY = 46, Shadow = 47, NodeId = 48,
     GridColumns = 49, GridRows = 50, Role = 51, BackdropBlur = 52, FormMethod = 53,
+    ColumnGap = 54, RowGap = 55,
 }
 impl PropertyKey {
     pub fn from_raw(value: u16) -> Option<Self> {
@@ -84,6 +85,7 @@ impl PropertyKey {
             44 => Self::Anchor, 45 => Self::OffsetX, 46 => Self::OffsetY, 47 => Self::Shadow,
             48 => Self::NodeId, 49 => Self::GridColumns, 50 => Self::GridRows,
             51 => Self::Role, 52 => Self::BackdropBlur, 53 => Self::FormMethod,
+            54 => Self::ColumnGap, 55 => Self::RowGap,
             _ => return None,
         })
     }
@@ -107,6 +109,7 @@ impl PropertyKey {
             Self::OffsetY => "offset_y", Self::Shadow => "shadow", Self::NodeId => "id",
             Self::GridColumns => "cols", Self::GridRows => "rows", Self::Role => "as",
             Self::BackdropBlur => "blur_backdrop", Self::FormMethod => "method",
+            Self::ColumnGap => "column_gap", Self::RowGap => "row_gap",
         }
     }
 }
