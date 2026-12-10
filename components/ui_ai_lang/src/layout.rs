@@ -56,6 +56,7 @@ pub enum LayoutError {
     InvalidTree,
     InvalidProperty,
     InvalidSignalKind,
+    UnsupportedGrow,
     NonFiniteMeasurement,
 }
 
@@ -273,7 +274,95 @@ pub(crate) fn compute_layout_nodes(
         if let Some(height) = number(parent, PropertyKey::Height) {
             if height.is_finite() { child_constraints.max_h = child_constraints.max_h.min(height.max(0.0)); }
         }
-        for child in &parent.children { constraints[*child] = child_constraints; }
+        let row_parent = is_row(parent);
+        let column_parent = is_column(parent);
+        let main_gap = gap(parent, row_parent);
+        let mut child_constraints_list = vec![child_constraints; parent.children.len()];
+
+        let total_grow = parent.children.iter()
+            .map(|child| grow_weight(&nodes[*child])).sum::<f32>();
+        if total_grow > 0.0 {
+            let main_extent = if row_parent {
+                number(parent, PropertyKey::Width).or_else(|| {
+                    (constraints[index].max_w < 16_777_216.0).then_some(constraints[index].max_w)
+                })
+            } else if column_parent {
+                number(parent, PropertyKey::Height).or_else(|| {
+                    (constraints[index].max_h < 16_777_216.0).then_some(constraints[index].max_h)
+                })
+            } else {
+                None
+            }.ok_or(LayoutError::UnsupportedGrow)?;
+
+            let (pad_before, pad_after) = if row_parent {
+                (pad_h, pad_h)
+            } else {
+                (pad_v, pad_v)
+            };
+            let available = (main_extent - pad_before - pad_after
+                - main_gap * parent.children.len().saturating_sub(1) as f32).max(0.0);
+            let mut bases = Vec::with_capacity(parent.children.len());
+            for child in &parent.children {
+                let child_node = &nodes[*child];
+                let base = if child_node.kind == NodeKind::Spacer {
+                    Some(0.0)
+                } else if row_parent {
+                    number(child_node, PropertyKey::Width)
+                        .or_else(|| number(child_node, PropertyKey::IntrinsicWidth))
+                } else {
+                    number(child_node, PropertyKey::Height)
+                        .or_else(|| number(child_node, PropertyKey::IntrinsicHeight))
+                };
+                if number(child_node, if row_parent { PropertyKey::MinWidth } else { PropertyKey::MinHeight }).is_some() ||
+                    number(child_node, if row_parent { PropertyKey::MaxWidth } else { PropertyKey::MaxHeight }).is_some() {
+                    return Err(LayoutError::UnsupportedGrow);
+                }
+                bases.push(base.ok_or(LayoutError::UnsupportedGrow)?);
+            }
+            let base_total = bases.iter().sum::<f32>();
+            let free = available - base_total;
+            if !free.is_finite() || free < -0.001 {
+                return Err(LayoutError::UnsupportedGrow);
+            }
+            for (position, child) in parent.children.iter().enumerate() {
+                let weight = grow_weight(&nodes[*child]);
+                if weight == 0.0 { continue; }
+                let target = bases[position] + free.max(0.0) * weight / total_grow;
+                let target = if target.is_finite() { target } else { return Err(LayoutError::NonFiniteMeasurement); };
+                let child_constraints = &mut child_constraints_list[position];
+                if row_parent {
+                    child_constraints.min_w = target;
+                    child_constraints.max_w = target;
+                } else {
+                    child_constraints.min_h = target;
+                    child_constraints.max_h = target;
+                }
+            }
+        }
+
+        // Definite cross-axis sizes are also passed down before measurement;
+        // the size-up pass never mutates a child's measured size.
+        for (position, child) in parent.children.iter().enumerate() {
+            let child_node = &nodes[*child];
+            let child_align = text(child_node, PropertyKey::Align)
+                .or_else(|| text(parent, PropertyKey::Align)).unwrap_or("stretch");
+            if child_align != "stretch" { continue; }
+            if row_parent && number(parent, PropertyKey::Height).is_some() &&
+                number(child_node, PropertyKey::Height).is_none() {
+                let target = (number(parent, PropertyKey::Height).unwrap_or(0.0) - pad_v - pad_v).max(0.0);
+                child_constraints_list[position].min_h = target;
+                child_constraints_list[position].max_h = target;
+            } else if column_parent && number(parent, PropertyKey::Width).is_some() &&
+                number(child_node, PropertyKey::Width).is_none() {
+                let target = (number(parent, PropertyKey::Width).unwrap_or(0.0) - pad_h - pad_h).max(0.0);
+                child_constraints_list[position].min_w = target;
+                child_constraints_list[position].max_w = target;
+            }
+        }
+
+        for (position, child) in parent.children.iter().enumerate() {
+            constraints[*child] = child_constraints_list[position];
+        }
     }
 
     // Pass 2: sizes up, then child-local placement by the parent.
@@ -398,7 +487,6 @@ pub(crate) fn compute_layout_nodes(
                 if number(&nodes[*child], PropertyKey::Height).is_none() {
                     child_height = cell_height;
                 }
-                sizes[*child] = (child_width, child_height);
                 boxes[*child] = LayoutBox {
                     node_index: *child, x, y, width: child_width, height: child_height,
                 };
@@ -408,32 +496,15 @@ pub(crate) fn compute_layout_nodes(
             let children_main = if row { child_w_sum } else { child_h_sum };
             let base_gaps = spacing * children.len().saturating_sub(1) as f32;
             let free = (content_main - children_main - base_gaps).max(0.0);
-            let total_grow = children.iter().map(|child| grow_weight(&nodes[*child])).sum::<f32>();
-            let grow_used = if total_grow > 0.0 { free } else { 0.0 };
             let pack = text(node, PropertyKey::Pack).unwrap_or("start");
-            let (leading, extra_gap) = pack_offset(pack, (free - grow_used).max(0.0), children.len());
+            let (leading, extra_gap) = pack_offset(pack, free, children.len());
             let parent_align = text(node, PropertyKey::Align).unwrap_or("stretch");
             let mut cursor = leading;
 
             for child in children {
-                let weight = grow_weight(&nodes[*child]);
-                let growth = if total_grow > 0.0 { free * weight / total_grow } else { 0.0 };
-                let (mut child_width, mut child_height) = sizes[*child];
-                if row {
-                    child_width += growth;
-                } else {
-                    child_height += growth;
-                }
-
+                let (child_width, child_height) = sizes[*child];
                 let child_align = text(&nodes[*child], PropertyKey::Align).unwrap_or(parent_align);
                 let cross_limit = if row { height - vertical_padding } else { width - horizontal_padding };
-                if child_align == "stretch" {
-                    if row && number(&nodes[*child], PropertyKey::Height).is_none() {
-                        child_height = child_height.max(cross_limit);
-                    } else if column && number(&nodes[*child], PropertyKey::Width).is_none() {
-                        child_width = child_width.max(cross_limit);
-                    }
-                }
                 let cross_free = if row { cross_limit - child_height } else { cross_limit - child_width };
                 let cross = match child_align {
                     "center" => cross_free.max(0.0) / 2.0,
