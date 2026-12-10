@@ -327,7 +327,7 @@ impl Parser {
         let mut out=Vec::new();
         while matches!(self.current().kind,TokenKind::At){
             self.advance();let state=self.ident()?;
-            if !matches!(state.as_str(),"hover"|"focus"|"active"|"disabled"|"invalid"|"checked"){
+            if !matches!(state.as_str(),"sm"|"md"|"lg"|"xl"|"dark"|"hover"|"focus"|"active"|"disabled"|"invalid"|"checked"){
                 return self.fail(format!("unsupported condition '@{state}'"));
             }
             out.push((state,self.block()?));
@@ -438,11 +438,22 @@ impl Parser {
             while !matches!(self.current().kind,TokenKind::RBrace|TokenKind::Eof){node.children.push(self.node(depth+1)?);}
             self.punct(TokenKind::RBrace,"'}'")?;
         }
+        let mut merged_traits=Vec::new();
+        let mut merged_conditions=Vec::new();
         for name in uses{
-            let d=self.traits.get(&name).cloned().ok_or_else(||ParseError{offset:self.current().offset,message:format!("unknown trait '{name}'")})?;
-            let mut merged=d.properties;merged.append(&mut node.props);
-            let mut map=BTreeMap::new();for p in merged{map.insert(p.key,p);}node.props=map.into_values().collect();
-            for (condition,props) in d.conditional{self.apply_condition(&mut node,&condition,props)?;}
+            let d=self.traits.get(&name).cloned().ok_or_else(||ParseError{
+                offset:self.current().offset,message:format!("unknown trait '{name}'")
+            })?;
+            merged_traits.extend(d.properties);
+            merged_conditions.extend(d.conditional);
+        }
+        // Left-to-right row merge: t1, then t2, then local node values.
+        merged_traits.append(&mut node.props);
+        let mut merged_map=BTreeMap::new();
+        for property in merged_traits { merged_map.insert(property.key,property); }
+        node.props=merged_map.into_values().collect();
+        for (condition,props) in merged_conditions {
+            self.apply_condition(&mut node,&condition,props)?;
         }
         for (condition,props) in conditions{self.apply_condition(&mut node,&condition,props)?;}
         Ok(node)
@@ -502,12 +513,16 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             PropertyKey::Pad=>matches!(&p.value,PropertyValue::F32(_)|PropertyValue::DimPair(_,_)|PropertyValue::String(_)),
             PropertyKey::Background|PropertyKey::Color=>matches!(&p.value,PropertyValue::Rgba(_)),
             PropertyKey::Pack=>matches!(&p.value,PropertyValue::String(v) if ["start","center","end","between","around","evenly"].contains(&v.as_str())),
-            PropertyKey::Align=>matches!(&p.value,PropertyValue::String(v) if ["start","center","end","stretch","baseline"].contains(&v.as_str())),
+            PropertyKey::Align=>matches!(&p.value,PropertyValue::String(v) if
+                ["start","center","end","stretch","baseline"].contains(&v.as_str()) ||
+                (node.kind==NodeKind::Stack && ["top_left","top_center","top_right","center_left","center","center_right","bottom_left","bottom_center","bottom_right"].contains(&v.as_str()))),
             PropertyKey::Condition=>matches!(&p.value,PropertyValue::String(_)),
-            PropertyKey::TextAs|PropertyKey::GridColumns|PropertyKey::GridRows|PropertyKey::Direction|
-            PropertyKey::Role|PropertyKey::Anchor|PropertyKey::Fit|PropertyKey::InputKind|
-            PropertyKey::Name|PropertyKey::Placeholder|PropertyKey::Alt|PropertyKey::Action|
-            PropertyKey::Border|PropertyKey::Shadow|PropertyKey::PathData|PropertyKey::FormMethod=>
+            PropertyKey::GridColumns|PropertyKey::GridRows=>
+                matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(v) if matches!(&p.value,PropertyValue::String(_)) || v.is_finite()),
+            PropertyKey::TextAs|PropertyKey::Direction|PropertyKey::Role|PropertyKey::Anchor|
+            PropertyKey::Fit|PropertyKey::InputKind|PropertyKey::Name|PropertyKey::Placeholder|
+            PropertyKey::Alt|PropertyKey::Action|PropertyKey::Border|PropertyKey::Shadow|
+            PropertyKey::PathData|PropertyKey::FormMethod=>
                 matches!(&p.value,PropertyValue::String(_)),
             _=>matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(_)|PropertyValue::Rgba(_)),
         }};
