@@ -56,7 +56,9 @@ pub enum HybridError {
     BaseNodeOutOfRange(usize),
     StaleOverlayId(OverlayId),
     InvalidSignalIndex(u32),
+    InvalidSignalValue(u32),
     InvalidThemeToken(u32),
+    OverlayIdSpaceExhausted,
     RootCannotBeHidden,
     NestedOverlayChildren,
     CycleOrRepeatedParent(NodeRef),
@@ -79,16 +81,18 @@ impl<V> Default for SlotMap<V> {
     fn default() -> Self { Self { slots: Vec::new(), free: Vec::new() } }
 }
 impl<V> SlotMap<V> {
-    fn insert(&mut self, value: V) -> OverlayId {
+    fn insert(&mut self, value: V) -> Result<OverlayId, HybridError> {
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
-            debug_assert!(!slot.retired && slot.value.is_none());
+            if slot.retired || slot.value.is_some() {
+                return Err(HybridError::OverlayIdSpaceExhausted);
+            }
             slot.value = Some(value);
-            OverlayId { slot: index, generation: slot.generation }
+            Ok(OverlayId { slot: index, generation: slot.generation })
         } else {
-            let index = u32::try_from(self.slots.len()).expect("overlay slot index space exhausted");
+            let index = u32::try_from(self.slots.len()).map_err(|_| HybridError::OverlayIdSpaceExhausted)?;
             self.slots.push(Slot { generation: 1, value: Some(value), retired: false });
-            OverlayId { slot: index, generation: 1 }
+            Ok(OverlayId { slot: index, generation: 1 })
         }
     }
 
@@ -140,16 +144,16 @@ impl<'a> HybridScene<'a> {
     /// for the lifetime of this HybridScene.
     pub fn add_signal(&mut self, signal: Signal) -> Result<u32, HybridError> {
         if !signal.current_value.is_finite() || signal.params.iter().any(|value| !value.is_finite()) {
-            return Err(HybridError::InvalidSignalIndex(u32::MAX));
+            return Err(HybridError::InvalidSignalValue(u32::MAX));
         }
         let index = u32::try_from(self.overlay_signals.len())
-            .map_err(|_| HybridError::InvalidSignalIndex(u32::MAX))?;
+            .map_err(|_| HybridError::InvalidSignalValue(u32::MAX))?;
         self.overlay_signals.push(signal);
         Ok(index)
     }
 
     pub fn set_signal_value(&mut self, index: u32, value: f32) -> Result<(), HybridError> {
-        if !value.is_finite() { return Err(HybridError::InvalidSignalIndex(index)); }
+        if !value.is_finite() { return Err(HybridError::InvalidSignalValue(index)); }
         let signal = self.overlay_signals.get_mut(index as usize)
             .ok_or(HybridError::InvalidSignalIndex(index))?;
         signal.current_value = value;
@@ -163,7 +167,7 @@ impl<'a> HybridScene<'a> {
     ) -> Result<OverlayId, HybridError> {
         let overlay = OverlayNode::new(node, children)?;
         for child in &overlay.children { self.validate_ref(*child)?; }
-        Ok(self.overlays.insert(overlay))
+        self.overlays.insert(overlay)
     }
 
     pub fn update_overlay(&mut self, id: OverlayId, node: SceneNode) -> Result<(), HybridError> {
