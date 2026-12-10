@@ -65,6 +65,7 @@ pub enum PropertyKey {
     SvgHeight = 37, ViewWidth = 38, ViewHeight = 39, PathData = 40,
     Direction = 41, IntrinsicWidth = 42, IntrinsicHeight = 43, Anchor = 44,
     OffsetX = 45, OffsetY = 46, Shadow = 47, NodeId = 48,
+    GridColumns = 49, GridRows = 50, Role = 51, BackdropBlur = 52, FormMethod = 53,
 }
 impl PropertyKey {
     pub fn from_raw(value: u16) -> Option<Self> {
@@ -81,7 +82,8 @@ impl PropertyKey {
             37 => Self::SvgHeight, 38 => Self::ViewWidth, 39 => Self::ViewHeight, 40 => Self::PathData,
             41 => Self::Direction, 42 => Self::IntrinsicWidth, 43 => Self::IntrinsicHeight,
             44 => Self::Anchor, 45 => Self::OffsetX, 46 => Self::OffsetY, 47 => Self::Shadow,
-            48 => Self::NodeId,
+            48 => Self::NodeId, 49 => Self::GridColumns, 50 => Self::GridRows,
+            51 => Self::Role, 52 => Self::BackdropBlur, 53 => Self::FormMethod,
             _ => return None,
         })
     }
@@ -103,6 +105,8 @@ impl PropertyKey {
             Self::PathData => "d", Self::Direction => "dir", Self::IntrinsicWidth => "intrinsic_w",
             Self::IntrinsicHeight => "intrinsic_h", Self::Anchor => "anchor", Self::OffsetX => "offset_x",
             Self::OffsetY => "offset_y", Self::Shadow => "shadow", Self::NodeId => "id",
+            Self::GridColumns => "cols", Self::GridRows => "rows", Self::Role => "as",
+            Self::BackdropBlur => "blur_backdrop", Self::FormMethod => "method",
         }
     }
 }
