@@ -255,7 +255,6 @@ rust_static_library("xml_ffi") {
 
 rust_static_library("ui_ai_blink_ffi") {
   # The unsafe allowance is confined to the CXX-generated FFI boundary.
-  crate_name = "ui_ai_blink_ffi"
   allow_unsafe = true
   crate_root = "ui_ai/bridge.rs"
   sources = [ crate_root ]
