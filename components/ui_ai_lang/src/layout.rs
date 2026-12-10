@@ -255,7 +255,7 @@ fn geometry_property(key: PropertyKey) -> bool {
         PropertyKey::Pad | PropertyKey::Radius |
         PropertyKey::TranslateX | PropertyKey::TranslateY |
         PropertyKey::OffsetX | PropertyKey::OffsetY |
-        PropertyKey::BackdropBlur |
+        PropertyKey::BackdropBlur | PropertyKey::SpacerMin |
         PropertyKey::IntrinsicWidth | PropertyKey::IntrinsicHeight)
 }
 
