@@ -517,8 +517,11 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
                 ["start","center","end","stretch","baseline"].contains(&v.as_str()) ||
                 (node.kind==NodeKind::Stack && ["top_left","top_center","top_right","center_left","center","center_right","bottom_left","bottom_center","bottom_right"].contains(&v.as_str()))),
             PropertyKey::Condition=>matches!(&p.value,PropertyValue::String(_)),
-            PropertyKey::GridColumns|PropertyKey::GridRows=>
-                matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(v) if matches!(&p.value,PropertyValue::String(_)) || v.is_finite()),
+            PropertyKey::GridColumns|PropertyKey::GridRows=>match &p.value {
+                PropertyValue::String(_) => true,
+                PropertyValue::F32(value) => value.is_finite() && *value >= 1.0 && value.fract() == 0.0,
+                _ => false,
+            },
             PropertyKey::TextAs|PropertyKey::Direction|PropertyKey::Role|PropertyKey::Anchor|
             PropertyKey::Fit|PropertyKey::InputKind|PropertyKey::Name|PropertyKey::Placeholder|
             PropertyKey::Alt|PropertyKey::Action|PropertyKey::Border|PropertyKey::Shadow|
@@ -611,6 +614,25 @@ mod tests{
         assert!(parse_and_check(r#"col(id: "x") { box(id: "x") {} }"#).is_err());
         assert!(parse_and_check(r#"box() @sm { opacity: 0.5 } {}"#).is_err());
     }
+    #[test]
+    fn trait_merge_is_left_to_right_and_state_variants_coexist(){
+        let doc=parse_and_check(r#"
+            trait First { opacity: 0.2; }
+            trait Second { opacity: 0.4; }
+            box(use: [First, Second], opacity: 0.8) @hover { opacity: 0.5 } @focus { opacity: 0.6 } {}
+        "#).expect("typecheck");
+        let props:Vec<_>=doc.root.props.iter().filter(|p|p.key==PropertyKey::Opacity).collect();
+        assert_eq!(props.len(),3);
+        assert!(props.iter().any(|p|p.value==PropertyValue::F32(0.8) && p.binding==BindingMode::Literal));
+        assert_eq!(doc.signals.len(),2);
+    }
+
+    #[test]
+    fn parses_equal_fraction_grid_and_nine_way_stack_alignment(){
+        assert!(parse_and_check(r#"grid(cols: 2, rows: 2, column_gap: 8px) { box() {} }"#).is_ok());
+        assert!(parse_and_check(r#"stack(align: top_left) { box() {} }"#).is_ok());
+    }
+
     #[test]
     fn animation_and_state_references_are_typed(){
         let doc=parse_and_check(r#"
