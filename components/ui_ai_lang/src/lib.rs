@@ -351,7 +351,8 @@ fn write_node(node: &SceneNode, depth: usize, out: &mut String, signals: &[Signa
                 let condition = node.props.iter().find_map(|candidate| {
                     if candidate.key != PropertyKey::Condition { return None; }
                     match (&candidate.value, candidate.binding) {
-                        (PropertyValue::String(name), BindingMode::Literal) => Some(name.as_str()),
+                        (PropertyValue::String(name), BindingMode::Signal(candidate_signal))
+                            if candidate_signal == signal => Some(name.as_str()),
                         _ => None,
                     }
                 });
