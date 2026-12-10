@@ -132,11 +132,15 @@ pub struct HybridScene<'a> {
     base: SceneGraphView<'a>,
     overlays: SlotMap<OverlayNode>,
     overlay_signals: Vec<Signal>,
+    base_signal_overrides: HashMap<u32, f32>,
     patches: HashMap<usize, PatchAction>,
 }
 impl<'a> HybridScene<'a> {
     pub fn new(base: SceneGraphView<'a>) -> Self {
-        Self { base, overlays: SlotMap::default(), overlay_signals: Vec::new(), patches: HashMap::new() }
+        Self {
+            base, overlays: SlotMap::default(), overlay_signals: Vec::new(),
+            base_signal_overrides: HashMap::new(), patches: HashMap::new(),
+        }
     }
 
     pub fn base(&self) -> &SceneGraphView<'a> { &self.base }
@@ -156,15 +160,36 @@ impl<'a> HybridScene<'a> {
         Ok(index)
     }
 
+    /// Update a signal stored in the immutable base SGBIN. Only the overlay
+    /// value changes; the borrowed byte buffer and SignalTable stay untouched.
     pub fn set_signal_value(&mut self, index: u32, value: f32) -> Result<(), HybridError> {
+        if !value.is_finite() { return Err(HybridError::InvalidSignalValue(index)); }
+        let signal = self.base.signals().get(index as usize)
+            .ok_or(HybridError::InvalidSignalIndex(index))?;
+        if signal.kind == 1 && value != 0.0 && value != 1.0 {
+            return Err(HybridError::InvalidSignalValue(index));
+        }
+        if signal.kind == 3 { return Err(HybridError::InvalidSignalKind); }
+        self.base_signal_overrides.insert(index, value);
+        Ok(())
+    }
+
+    pub fn set_overlay_signal_value(&mut self, index: u32, value: f32) -> Result<(), HybridError> {
         if !value.is_finite() { return Err(HybridError::InvalidSignalValue(index)); }
         let signal = self.overlay_signals.get_mut(index as usize)
             .ok_or(HybridError::InvalidSignalIndex(index))?;
         if signal.kind == crate::SignalKind::Bool && value != 0.0 && value != 1.0 {
             return Err(HybridError::InvalidSignalValue(index));
         }
+        if signal.kind == crate::SignalKind::String { return Err(HybridError::InvalidSignalKind); }
         signal.current_value = value;
         Ok(())
+    }
+
+    fn base_signal_value(&self, index: u32) -> Result<f32, HybridError> {
+        self.base_signal_overrides.get(&index).copied()
+            .or_else(|| self.base.signals().get(index as usize).map(|signal| signal.current_value))
+            .ok_or(HybridError::InvalidSignalIndex(index))
     }
 
     pub fn insert_overlay(
@@ -274,13 +299,14 @@ impl<'a> HybridScene<'a> {
                 let signal = self.base.signals().get(*index as usize)
                     .ok_or(HybridError::InvalidSignalIndex(*index))?;
                 if signal.kind != 2 { return Err(HybridError::InvalidSignalKind); }
-                Ok(Some(LayoutValue::Number(signal.current_value)))
+                Ok(Some(LayoutValue::Number(self.base_signal_value(*index)?)))
             }
             PropertyValueView::Conditional { signal, value } => {
-                let signal = self.base.signals().get(*signal as usize)
-                    .ok_or(HybridError::InvalidSignalIndex(*signal))?;
+                let signal_ref = *signal;
+                let signal = self.base.signals().get(signal_ref as usize)
+                    .ok_or(HybridError::InvalidSignalIndex(signal_ref))?;
                 if signal.kind != 1 { return Err(HybridError::InvalidSignalKind); }
-                if signal.current_value == 0.0 { return Ok(None); }
+                if self.base_signal_value(signal_ref)? == 0.0 { return Ok(None); }
                 self.base_layout_value(value)
             }
         }
