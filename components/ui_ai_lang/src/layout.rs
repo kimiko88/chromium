@@ -114,16 +114,25 @@ fn gap(node: &LayoutNode<'_>, row_axis: bool) -> f32 {
 }
 fn grid_column_count(node: &LayoutNode<'_>, child_count: usize) -> usize {
     if child_count == 0 { return 1; }
-    let raw = text(node, PropertyKey::GridColumns).unwrap_or("1").trim();
-    let count = if let Some(inner) = raw.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
-        inner.split(',').next().unwrap_or("1").trim().parse::<usize>().unwrap_or(1)
+    let numeric = number(node, PropertyKey::GridColumns).map(|value| value as usize);
+    let count = if let Some(value) = numeric {
+        value
     } else {
-        raw.split_whitespace().count().max(1)
+        let raw = text(node, PropertyKey::GridColumns).unwrap_or("1").trim();
+        if let Some(inner) = raw.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
+            inner.split(',').next().unwrap_or("1").trim().parse::<usize>().unwrap_or(1)
+        } else {
+            raw.split_whitespace().count().max(1)
+        }
     };
     count.max(1).min(child_count)
 }
 fn grid_row_count(node: &LayoutNode<'_>, child_count: usize, columns: usize) -> usize {
     if child_count == 0 { return 1; }
+    if let Some(numeric) = number(node, PropertyKey::GridRows) {
+        let count = numeric as usize;
+        if count > 0 { return count.min(child_count); }
+    }
     if let Some(raw) = text(node, PropertyKey::GridRows) {
         let raw = raw.trim();
         let count = if let Some(inner) = raw.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
@@ -131,7 +140,7 @@ fn grid_row_count(node: &LayoutNode<'_>, child_count: usize, columns: usize) -> 
         } else {
             raw.split_whitespace().count()
         };
-        if count > 0 { return count.max(1).min(child_count); }
+        if count > 0 { return count.min(child_count); }
     }
     child_count.div_ceil(columns).max(1)
 }
@@ -544,19 +553,21 @@ pub(crate) fn compute_layout_nodes(
                 let (child_width, child_height) = sizes[*child];
                 let free_x = (width - horizontal_padding - child_width).max(0.0);
                 let free_y = (height - vertical_padding - child_height).max(0.0);
-                let horizontal = if align.contains("right") {
-                    free_x
-                } else if align.contains("center") || align == "center" {
-                    free_x / 2.0
-                } else {
-                    0.0
-                };
-                let vertical = if align.contains("bottom") {
-                    free_y
-                } else if align.starts_with("center") || align == "center" {
-                    free_y / 2.0
-                } else {
-                    0.0
+                let (horizontal, vertical) = match align {
+                    "top_left" => (0.0, 0.0),
+                    "top_center" => (free_x / 2.0, 0.0),
+                    "top_right" => (free_x, 0.0),
+                    "center_left" => (0.0, free_y / 2.0),
+                    "center" | "center_center" => (free_x / 2.0, free_y / 2.0),
+                    "center_right" => (free_x, free_y / 2.0),
+                    "bottom_left" => (0.0, free_y),
+                    "bottom_center" => (free_x / 2.0, free_y),
+                    "bottom_right" => (free_x, free_y),
+                    "top" => (free_x / 2.0, 0.0),
+                    "bottom" => (free_x / 2.0, free_y),
+                    "left" => (0.0, free_y / 2.0),
+                    "right" => (free_x, free_y / 2.0),
+                    _ => (0.0, 0.0),
                 };
                 boxes[*child] = LayoutBox {
                     node_index: *child,
