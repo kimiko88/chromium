@@ -16,7 +16,7 @@ use crate::layout::{
     LayoutValue,
 };
 use crate::sgbin::{PropertyValueView, SceneGraphView};
-use crate::{BindingMode, NodeKind, PropertyValue, SceneNode, Signal};
+use crate::{BindingMode, NodeKind, PropertyKey, PropertyValue, SceneNode, Signal};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct OverlayId {
@@ -27,6 +27,44 @@ pub struct OverlayId {
 pub enum NodeRef {
     Base(usize),
     Overlay(OverlayId),
+}
+
+/// Runtime invalidation class. CompositorOnly changes do not require a new
+/// layout pass; Layout changes must be remeasured before painting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SceneInvalidation {
+    None,
+    CompositorOnly,
+    Layout,
+}
+
+fn compositor_only_property(key: PropertyKey) -> bool {
+    matches!(key,
+        PropertyKey::Opacity | PropertyKey::Z |
+        PropertyKey::TranslateX | PropertyKey::TranslateY |
+        PropertyKey::Rotate | PropertyKey::Scale |
+        PropertyKey::Clip | PropertyKey::Radius |
+        PropertyKey::Shadow | PropertyKey::BackdropBlur)
+}
+
+fn classify_node_update(old: &SceneNode, new: &SceneNode) -> SceneInvalidation {
+    if old.kind != new.kind || old.id != new.id || old.payload != new.payload ||
+        old.children.len() != new.children.len() {
+        return SceneInvalidation::Layout;
+    }
+    let mut changed = false;
+    for key in old.props.iter().map(|property| property.key)
+        .chain(new.props.iter().map(|property| property.key)) {
+        let before = old.props.iter().find(|property| property.key == key);
+        let after = new.props.iter().find(|property| property.key == key);
+        if before != after {
+            changed = true;
+            if !compositor_only_property(key) {
+                return SceneInvalidation::Layout;
+            }
+        }
+    }
+    if changed { SceneInvalidation::CompositorOnly } else { SceneInvalidation::None }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -163,6 +201,14 @@ impl<'a> HybridScene<'a> {
     /// Update a signal stored in the immutable base SGBIN. Only the overlay
     /// value changes; the borrowed byte buffer and SignalTable stay untouched.
     pub fn set_signal_value(&mut self, index: u32, value: f32) -> Result<(), HybridError> {
+        self.set_signal_value_with_invalidation(index, value).map(|_| ())
+    }
+
+    pub fn set_signal_value_with_invalidation(
+        &mut self,
+        index: u32,
+        value: f32,
+    ) -> Result<SceneInvalidation, HybridError> {
         if !value.is_finite() { return Err(HybridError::InvalidSignalValue(index)); }
         let signal = self.base.signals().get(index as usize)
             .ok_or(HybridError::InvalidSignalIndex(index))?;
@@ -170,11 +216,42 @@ impl<'a> HybridScene<'a> {
             return Err(HybridError::InvalidSignalValue(index));
         }
         if signal.kind == 3 { return Err(HybridError::InvalidSignalKind); }
+        let mut found = false;
+        let mut layout_change = false;
+        for property in self.base.properties() {
+            if matches!(property.value,
+                PropertyValueView::SignalRef(signal_index) if signal_index == index) ||
+                matches!(&property.value,
+                    PropertyValueView::Conditional { signal: signal_index, .. } if *signal_index == index) {
+                found = true;
+                layout_change |= !compositor_only_property(property.key);
+            }
+        }
+        for slot in &self.overlays.slots {
+            if let Some(node) = &slot.value {
+                for property in &node.node.props {
+                    if property.binding == BindingMode::Signal(index) {
+                        found = true;
+                        layout_change |= !compositor_only_property(property.key);
+                    }
+                }
+            }
+        }
         self.base_signal_overrides.insert(index, value);
-        Ok(())
+        Ok(if !found { SceneInvalidation::None }
+            else if layout_change { SceneInvalidation::Layout }
+            else { SceneInvalidation::CompositorOnly })
     }
 
     pub fn set_overlay_signal_value(&mut self, index: u32, value: f32) -> Result<(), HybridError> {
+        self.set_overlay_signal_value_with_invalidation(index, value).map(|_| ())
+    }
+
+    pub fn set_overlay_signal_value_with_invalidation(
+        &mut self,
+        index: u32,
+        value: f32,
+    ) -> Result<SceneInvalidation, HybridError> {
         if !value.is_finite() { return Err(HybridError::InvalidSignalValue(index)); }
         let signal = self.overlay_signals.get_mut(index as usize)
             .ok_or(HybridError::InvalidSignalIndex(index))?;
@@ -183,7 +260,21 @@ impl<'a> HybridScene<'a> {
         }
         if signal.kind == crate::SignalKind::String { return Err(HybridError::InvalidSignalKind); }
         signal.current_value = value;
-        Ok(())
+        let mut found = false;
+        let mut layout_change = false;
+        for slot in &self.overlays.slots {
+            if let Some(node) = &slot.value {
+                for property in &node.node.props {
+                    if property.binding == BindingMode::Signal(index) {
+                        found = true;
+                        layout_change |= !compositor_only_property(property.key);
+                    }
+                }
+            }
+        }
+        Ok(if !found { SceneInvalidation::None }
+            else if layout_change { SceneInvalidation::Layout }
+            else { SceneInvalidation::CompositorOnly })
     }
 
     fn base_signal_value(&self, index: u32) -> Result<f32, HybridError> {
@@ -203,10 +294,19 @@ impl<'a> HybridScene<'a> {
     }
 
     pub fn update_overlay(&mut self, id: OverlayId, node: SceneNode) -> Result<(), HybridError> {
+        self.update_overlay_with_invalidation(id, node).map(|_| ())
+    }
+
+    pub fn update_overlay_with_invalidation(
+        &mut self,
+        id: OverlayId,
+        node: SceneNode,
+    ) -> Result<SceneInvalidation, HybridError> {
         if !node.children.is_empty() { return Err(HybridError::NestedOverlayChildren); }
         let overlay = self.overlays.get_mut(id).ok_or(HybridError::StaleOverlayId(id))?;
+        let invalidation = classify_node_update(&overlay.node, &node);
         overlay.node = node;
-        Ok(())
+        Ok(invalidation)
     }
 
     pub fn remove_overlay(&mut self, id: OverlayId) -> Result<OverlayNode, HybridError> {
@@ -425,6 +525,34 @@ mod tests {
         root.children.push(SceneNode::new(NodeKind::Box));
         root.children.push(SceneNode::new(NodeKind::Box));
         write_sgbin(&ResolvedDocument::new(root)).expect("write")
+    }
+
+    #[test]
+    fn compositor_only_overlay_updates_do_not_request_layout() {
+        let bytes = base_tree();
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let mut scene = HybridScene::new(view);
+        let id = scene.insert_overlay(SceneNode::new(NodeKind::Box), vec![]).expect("insert");
+        let mut replacement = SceneNode::new(NodeKind::Box);
+        replacement.set_property(Property::literal(PropertyKey::Opacity, PropertyValue::F32(0.5)));
+        assert_eq!(
+            scene.update_overlay_with_invalidation(id, replacement).expect("update"),
+            SceneInvalidation::CompositorOnly
+        );
+    }
+
+    #[test]
+    fn layout_affecting_overlay_updates_request_layout() {
+        let bytes = base_tree();
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let mut scene = HybridScene::new(view);
+        let id = scene.insert_overlay(SceneNode::new(NodeKind::Box), vec![]).expect("insert");
+        let mut replacement = SceneNode::new(NodeKind::Box);
+        replacement.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(80.0)));
+        assert_eq!(
+            scene.update_overlay_with_invalidation(id, replacement).expect("update"),
+            SceneInvalidation::Layout
+        );
     }
 
     #[test]
