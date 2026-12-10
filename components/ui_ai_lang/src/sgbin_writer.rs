@@ -145,17 +145,21 @@ fn encode_signal(signal: &Signal, out: &mut Vec<u8>) {
     push_u64(out, 0);
 }
 
-fn encode_node(node: &FlatNode, out: &mut Vec<u8>) {
+fn encode_node(node: &FlatNode, out: &mut Vec<u8>) -> Result<(), SgbinWriteError> {
+    let child_count = u32::try_from(node.child_indices.len()).map_err(|_| SgbinWriteError::TooLarge)?;
+    let subtree_bytes = node.subtree_nodes.checked_mul(NODE_BYTES as u32)
+        .ok_or(SgbinWriteError::TooLarge)?;
     push_u16(out, node.kind);
     push_u16(out, 0);
     push_u32(out, node.prop_start);
     push_u16(out, node.prop_count);
     push_u16(out, 0);
-    push_u32(out, node.child_indices.len() as u32);
-    push_u32(out, node.subtree_nodes * NODE_BYTES as u32);
+    push_u32(out, child_count);
+    push_u32(out, subtree_bytes);
     push_u32(out, node.payload_string);
     push_u32(out, node.signal_binding);
     push_u32(out, 0);
+    Ok(())
 }
 
 
@@ -288,6 +292,10 @@ pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteErr
         nodes[index].subtree_nodes = count;
     }
 
+    if nodes.len() > (u32::MAX as usize / NODE_BYTES) {
+        return Err(SgbinWriteError::TooLarge);
+    }
+
     let mut out = vec![0u8; HEADER_BYTES];
 
     // StringPool: count, reserved, index table, UTF-8 data.
@@ -326,7 +334,7 @@ pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteErr
     align8(&mut out);
 
     let root_offset = u32::try_from(out.len()).map_err(|_| SgbinWriteError::TooLarge)?;
-    for node in &nodes { encode_node(node, &mut out); }
+    for node in &nodes { encode_node(node, &mut out)?; }
     let total_len = u32::try_from(out.len()).map_err(|_| SgbinWriteError::TooLarge)?;
 
     out[0..4].copy_from_slice(b"SGB1");
