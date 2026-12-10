@@ -357,10 +357,26 @@ impl Parser {
         let mut out=Vec::new();
         while matches!(self.current().kind,TokenKind::At){
             self.advance();let state=self.ident()?;
-            if !matches!(state.as_str(),"sm"|"md"|"lg"|"xl"|"dark"|"hover"|"focus"|"active"|"disabled"|"invalid"|"checked"){
-                return self.fail(format!("unsupported condition '@{state}'"));
+            if state=="signal" {
+                self.punct(TokenKind::LParen,"'('")?;
+                let name=match self.advance().kind {
+                    TokenKind::Dollar(name)=>name,
+                    _=>return self.fail("expected signal reference in @signal(...)"),
+                };
+                self.punct(TokenKind::RParen,"')'")?;
+                let index=*self.signal_names.get(&name).ok_or_else(||ParseError{
+                    offset:self.current().offset,message:format!("unknown signal '{name}'")
+                })?;
+                if self.signals[index as usize].kind!=SignalKind::Bool {
+                    return self.fail("@signal conditions require a bool signal");
+                }
+                out.push((format!("signal:{name}"),self.block()?));
+            } else {
+                if !matches!(state.as_str(),"sm"|"md"|"lg"|"xl"|"dark"|"hover"|"focus"|"active"|"disabled"|"invalid"|"checked"){
+                    return self.fail(format!("unsupported condition '@{state}'"));
+                }
+                out.push((state,self.block()?));
             }
-            out.push((state,self.block()?));
         }
         Ok(out)
     }
@@ -436,10 +452,19 @@ impl Parser {
         self.punct(TokenKind::RBrace,"'}'")?;self.traits.insert(name,d);Ok(())
     }
     fn apply_condition(&mut self,node:&mut SceneNode,name:&str,mut props:Vec<Property>)->Result<(),ParseError>{
-        let signal=self.signals.len() as u32;
-        self.signals.push(Signal{kind:SignalKind::Bool,easing:EasingFunction::Linear,source_signal:signal,params:[0.0;3],current_value:0.0,string_value:None});
+        let signal=if let Some(reference)=name.strip_prefix("signal:") {
+            *self.signal_names.get(reference).ok_or_else(||ParseError{
+                offset:self.current().offset,message:format!("unknown signal '{reference}'")
+            })?
+        } else {
+            let index=self.signals.len() as u32;
+            self.signals.push(Signal{kind:SignalKind::Bool,easing:EasingFunction::Linear,source_signal:index,params:[0.0;3],current_value:0.0,string_value:None});
+            index
+        };
         for mut p in props.drain(..){
-            if matches!(p.key,PropertyKey::NodeId|PropertyKey::TraitUse){return self.fail("conditional block cannot change node identity or traits");}
+            if matches!(p.key,PropertyKey::NodeId|PropertyKey::TraitUse|PropertyKey::Condition){
+                return self.fail("conditional block cannot change node identity, traits or condition metadata");
+            }
             p.binding=BindingMode::Signal(signal);node.props.push(p);
         }
         node.props.push(Property{key:PropertyKey::Condition,value:PropertyValue::String(name.into()),binding:BindingMode::Signal(signal)});
