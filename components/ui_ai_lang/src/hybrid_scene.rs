@@ -506,6 +506,42 @@ mod tests {
     }
 
     #[test]
+    fn base_boolean_state_override_changes_layout_without_rewriting_sgbin() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.props.push(Property::literal(PropertyKey::Width, PropertyValue::F32(10.0)));
+        root.props.push(Property {
+            key: PropertyKey::Width,
+            value: PropertyValue::F32(20.0),
+            binding: BindingMode::Signal(0),
+        });
+        let mut document = ResolvedDocument::new(root);
+        document.signals.push(Signal {
+            kind: crate::SignalKind::Bool,
+            easing: crate::EasingFunction::Linear,
+            source_signal: 0,
+            params: [0.0; 3],
+            current_value: 0.0,
+            string_value: None,
+        });
+        let bytes = write_sgbin(&document).expect("write");
+        let before = bytes.clone();
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let mut scene = HybridScene::new(view);
+
+        let inactive = compute_layout_hybrid(&scene, Constraints::default()).expect("inactive layout");
+        assert_eq!(inactive.boxes[0].width, 10.0);
+
+        scene.set_signal_value(0, 1.0).expect("activate state");
+        let active = compute_layout_hybrid(&scene, Constraints::default()).expect("active layout");
+        assert_eq!(active.boxes[0].width, 20.0);
+
+        scene.set_signal_value(0, 0.0).expect("deactivate state");
+        let inactive_again = compute_layout_hybrid(&scene, Constraints::default()).expect("inactive layout");
+        assert_eq!(inactive_again.boxes[0].width, 10.0);
+        assert_eq!(scene.base().bytes(), before.as_slice());
+    }
+
+    #[test]
     fn patch_mutations_do_not_change_base_bytes() {
         let bytes = base_tree();
         let before = bytes.clone();
