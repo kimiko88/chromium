@@ -42,6 +42,8 @@ pub enum SgbinParseError {
     InvalidSubtreeSize,
     InvalidChildCount,
     InvalidThemeToken(u32),
+    DuplicateNodeId,
+    InvalidSignalValue,
 }
 
 fn slice(bytes: &[u8], start: usize, len: usize) -> Result<&[u8], SgbinParseError> {
@@ -53,9 +55,6 @@ fn u16_at(bytes: &[u8], offset: usize) -> Result<u16, SgbinParseError> {
 }
 fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, SgbinParseError> {
     Ok(u32::from_le_bytes(slice(bytes, offset, 4)?.try_into().map_err(|_| SgbinParseError::Truncated)?))
-}
-fn u64_at(bytes: &[u8], offset: usize) -> Result<u64, SgbinParseError> {
-    Ok(u64::from_le_bytes(slice(bytes, offset, 8)?.try_into().map_err(|_| SgbinParseError::Truncated)?))
 }
 fn f32_at(bytes: &[u8], offset: usize) -> Result<f32, SgbinParseError> {
     Ok(f32::from_bits(u32_at(bytes, offset)?))
@@ -219,10 +218,14 @@ impl<'a> SceneGraphView<'a> {
             let kind = bytes[offset];
             let easing = bytes[offset + 1];
             if !(1..=3).contains(&kind) || easing > 2 { return Err(SgbinParseError::InvalidSignalTable); }
+            let params = [f32_at(bytes, offset + 8)?, f32_at(bytes, offset + 12)?, f32_at(bytes, offset + 16)?];
+            let current_value = f32_at(bytes, offset + 20)?;
+            if params.iter().any(|value| !value.is_finite()) || !current_value.is_finite() {
+                return Err(SgbinParseError::InvalidSignalValue);
+            }
             signals.push(SignalView {
                 kind, easing, source_signal: u32_at(bytes, offset + 4)?,
-                params: [f32_at(bytes, offset + 8)?, f32_at(bytes, offset + 12)?, f32_at(bytes, offset + 16)?],
-                current_value: f32_at(bytes, offset + 20)?,
+                params, current_value,
             });
         }
 
@@ -237,6 +240,9 @@ impl<'a> SceneGraphView<'a> {
             let tag = u16_at(bytes, offset + 2)?;
             let binding_mode = u32_at(bytes, offset + 4)?;
             if binding_mode > 2 { return Err(SgbinParseError::InvalidBindingMode(binding_mode)); }
+            if !matches!(tag, 1 | 4 | 5 | 7 | 8) {
+                return Err(SgbinParseError::InvalidValueTag(tag));
+            }
             let raw = slice(bytes, offset + 8, 8)?;
             let value = if binding_mode == 1 {
                 let signal = u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?);
@@ -244,20 +250,34 @@ impl<'a> SceneGraphView<'a> {
                 PropertyValueView::SignalRef(signal)
             } else {
                 match tag {
-                    1 => PropertyValueView::F32(f32::from_bits(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?))),
+                    1 => {
+                        let value = f32::from_bits(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?));
+                        if !value.is_finite() { return Err(SgbinParseError::InvalidPropertyTable); }
+                        PropertyValueView::F32(value)
+                    }
                     4 => PropertyValueView::Rgba(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?)),
-                    5 => PropertyValueView::DimPair(
-                        f32::from_bits(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?)),
-                        f32::from_bits(u32::from_le_bytes(raw[4..8].try_into().map_err(|_| SgbinParseError::Truncated)?)),
-                    ),
-                    7 => PropertyValueView::TokenRef(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?)),
+                    5 => {
+                        let first = f32::from_bits(u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?));
+                        let second = f32::from_bits(u32::from_le_bytes(raw[4..8].try_into().map_err(|_| SgbinParseError::Truncated)?));
+                        if !first.is_finite() || !second.is_finite() { return Err(SgbinParseError::InvalidPropertyTable); }
+                        PropertyValueView::DimPair(first, second)
+                    }
+                    7 => {
+                        let token = u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?);
+                        if binding_mode != 2 || !theme_values.contains_key(&token) {
+                            return Err(SgbinParseError::InvalidThemeToken(token));
+                        }
+                        PropertyValueView::TokenRef(token)
+                    }
                     8 => {
+                        if binding_mode != 0 { return Err(SgbinParseError::InvalidBindingMode(binding_mode)); }
                         let string = u32::from_le_bytes(raw[..4].try_into().map_err(|_| SgbinParseError::Truncated)?);
                         PropertyValueView::StringRef(*strings.get(string as usize).ok_or(SgbinParseError::InvalidStringIndex(string))?)
                     }
                     _ => return Err(SgbinParseError::InvalidValueTag(tag)),
                 }
             };
+            if binding_mode == 2 && tag != 7 { return Err(SgbinParseError::InvalidBindingMode(binding_mode)); }
             raw_props.push(PropertyView { key, binding_mode, value });
         }
 
@@ -294,9 +314,39 @@ impl<'a> SceneGraphView<'a> {
         }
 
         if raw_nodes[0].5 as usize != arena_bytes { return Err(SgbinParseError::InvalidSubtreeSize); }
+        let mut expected_prop_start = 0usize;
+        for raw_node in &raw_nodes {
+            if raw_node.2 as usize != expected_prop_start {
+                return Err(SgbinParseError::InvalidPropertyRange);
+            }
+            expected_prop_start = expected_prop_start.checked_add(raw_node.3 as usize)
+                .ok_or(SgbinParseError::InvalidPropertyRange)?;
+        }
+        if expected_prop_start != raw_props.len() {
+            return Err(SgbinParseError::InvalidPropertyRange);
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for raw_node in &raw_nodes {
+            let start = raw_node.2 as usize;
+            let end = start + raw_node.3 as usize;
+            let mut node_id_count = 0usize;
+            for property in &raw_props[start..end] {
+                if property.key == crate::PropertyKey::NodeId {
+                    node_id_count += 1;
+                    match &property.value {
+                        PropertyValueView::StringRef(id) if !id.trim().is_empty() && ids.insert(*id) => {}
+                        _ => return Err(SgbinParseError::DuplicateNodeId),
+                    }
+                }
+            }
+            if node_id_count > 1 { return Err(SgbinParseError::DuplicateNodeId); }
+        }
         let mut nodes = Vec::with_capacity(node_count);
         for index in 0..node_count {
             let (kind, flags, prop_start, prop_count, child_count, subtree_bytes, payload, signal_bind_idx) = raw_nodes[index];
+            if child_count > node_count.saturating_sub(index + 1) {
+                return Err(SgbinParseError::InvalidChildCount);
+            }
             let mut children = Vec::with_capacity(child_count);
             let mut cursor = index + 1;
             for _ in 0..child_count {
@@ -322,8 +372,19 @@ impl<'a> SceneGraphView<'a> {
     pub fn properties(&self) -> &[PropertyView<'a>] { &self.properties }
     pub fn properties_for(&self, node: &NodeView<'a>) -> &[PropertyView<'a>] {
         let start = node.prop_start as usize;
-        let end = start + node.prop_count as usize;
-        &self.properties[start..end]
+        let Some(end) = start.checked_add(node.prop_count as usize) else { return &[]; };
+        self.properties.get(start..end).unwrap_or(&[])
+    }
+
+    pub fn node_id(&self, node: &NodeView<'a>) -> Option<&'a str> {
+        self.properties_for(node).iter().find_map(|property| {
+            if property.key == crate::PropertyKey::NodeId {
+                match &property.value {
+                    PropertyValueView::StringRef(value) => Some(*value),
+                    _ => None,
+                }
+            } else { None }
+        })
     }
     pub fn signals(&self) -> &[SignalView] { &self.signals }
     pub fn strings(&self) -> &[&'a str] { &self.strings }
