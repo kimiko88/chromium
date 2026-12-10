@@ -201,12 +201,18 @@ impl ResolvedDocument {
                         return Err(DocumentError::NonFiniteProperty(prop.key)),
                     PropertyValue::DimPair(a, b) if !a.is_finite() || !b.is_finite() =>
                         return Err(DocumentError::NonFiniteProperty(prop.key)),
+                    PropertyValue::TokenRef(index) if *index as usize >= self.theme.len() =>
+                        return Err(DocumentError::InvalidThemeToken(*index)),
                     _ => {}
                 }
-                if let BindingMode::Signal(index) = prop.binding {
-                    if index as usize >= self.signals.len() {
-                        return Err(DocumentError::InvalidSignalIndex(index));
-                    }
+                match prop.binding {
+                    BindingMode::Signal(index) if index as usize >= self.signals.len() =>
+                        return Err(DocumentError::InvalidSignalIndex(index)),
+                    BindingMode::Token if !matches!(prop.value, PropertyValue::TokenRef(_)) =>
+                        return Err(DocumentError::InvalidBinding(prop.key)),
+                    BindingMode::Literal if matches!(prop.value, PropertyValue::TokenRef(_)) =>
+                        return Err(DocumentError::InvalidBinding(prop.key)),
+                    _ => {}
                 }
             }
             stack.extend(node.children.iter());
@@ -231,7 +237,12 @@ impl ResolvedDocument {
         }
         for (index, signal) in self.signals.iter().enumerate() {
             let kind = match signal.kind { SignalKind::Bool => "bool", SignalKind::F32 => "f32", SignalKind::String => "string" };
-            let _ = writeln!(out, "state signal_{index}: {kind} = {}", signal.current_value);
+            let initial = match signal.kind {
+                SignalKind::Bool => if signal.current_value != 0.0 { "true".to_owned() } else { "false".to_owned() },
+                SignalKind::F32 => signal.current_value.to_string(),
+                SignalKind::String => format!("\"string-signal-{index}\""),
+            };
+            let _ = writeln!(out, "state signal_{index}: {kind} = {initial}");
         }
         write_node(&self.root, 0, &mut out);
         out
@@ -247,9 +258,13 @@ fn write_node(node: &SceneNode, depth: usize, out: &mut String) {
     }
     for prop in &node.props {
         if !first { let _ = write!(out, ", "); }
-        let _ = write!(out, "{}: {}", prop.key.source_name(), format_value(&prop.value));
-        if let BindingMode::Signal(_) = prop.binding {
-            let _ = write!(out, " /* signal-bound */");
+        match prop.binding {
+            BindingMode::Signal(signal) => {
+                let _ = write!(out, "{}: $signal_{signal}", prop.key.source_name());
+            }
+            BindingMode::Literal | BindingMode::Token => {
+                let _ = write!(out, "{}: {}", prop.key.source_name(), format_value(&prop.value));
+            }
         }
         first = false;
     }
