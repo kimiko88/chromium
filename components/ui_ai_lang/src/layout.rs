@@ -196,7 +196,16 @@ fn from_view<'view, 'data>(view: &'view SceneGraphView<'data>) -> Result<Vec<Lay
                     let signal = view.signals().get(*index as usize).ok_or(LayoutError::InvalidProperty)?;
                     LayoutValue::Number(signal.current_value)
                 }
-                PropertyValueView::Rgba(_) | PropertyValueView::TokenRef(_) => continue,
+                PropertyValueView::TokenRef(index) => {
+                    match view.resolve_theme_token(*index).ok_or(LayoutError::InvalidProperty)? {
+                        PropertyValueView::F32(value) => LayoutValue::Number(value),
+                        PropertyValueView::DimPair(a, b) => LayoutValue::Pair(a, b),
+                        PropertyValueView::StringRef(value) => LayoutValue::Text(value),
+                        PropertyValueView::SignalRef(_) | PropertyValueView::TokenRef(_) |
+                        PropertyValueView::Rgba(_) => continue,
+                    }
+                }
+                PropertyValueView::Rgba(_) => continue,
             };
             props.push(LayoutProperty { key: prop.key, value });
         }
