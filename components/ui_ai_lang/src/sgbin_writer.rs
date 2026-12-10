@@ -256,7 +256,7 @@ pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteErr
                 let signal = document.signals.get(signal_index as usize)
                     .ok_or(SgbinWriteError::InvalidDocument(DocumentError::InvalidSignalIndex(signal_index)))?;
                 if signal_binding == NONE_INDEX { signal_binding = signal_index; }
-                let encoded_value = encoded.payload[..4].try_into()
+                let encoded_value: [u8; 4] = encoded.payload[..4].try_into()
                     .map_err(|_| SgbinWriteError::UnsupportedConditionalValue(property.key))?;
                 encoded.payload = [0; 8];
                 encoded.payload[..4].copy_from_slice(&signal_index.to_le_bytes());
