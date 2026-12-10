@@ -323,7 +323,15 @@ impl Parser {
             };
             return Ok((name,Property{key,value,binding:BindingMode::Signal(index)}));
         }
-        let value=self.value()?;
+        let mut value=self.value()?;
+        // A two-item length tuple is the DimPair representation for padding,
+        // pin offsets and SVG view boxes. Grid track arrays remain ordered
+        // whitespace-separated track expressions.
+        if matches!(key,PropertyKey::GridColumns|PropertyKey::GridRows) {
+            if let PropertyValue::DimPair(a,b)=value {
+                value=PropertyValue::String(format!("{a}px {b}px"));
+            }
+        }
         let binding=if matches!(value,PropertyValue::TokenRef(_)){BindingMode::Token}else{BindingMode::Literal};
         Ok((name,Property{key,value,binding}))
     }
@@ -448,7 +456,7 @@ impl Parser {
         for p in props{
             match p.key{
                 PropertyKey::NodeId=>match p.value{PropertyValue::String(v)=>node.id=Some(v),_=>return self.fail("id must be a string")},
-                PropertyKey::TraitUse=>match p.value{PropertyValue::String(v)=>uses.extend(v.split(',').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned)),_=>return self.fail("use must be a trait name or list")},
+                PropertyKey::TraitUse=>match p.value{PropertyValue::String(v)=>uses.extend(v.split(|ch:char| ch==',' || ch.is_whitespace()).filter(|s|!s.is_empty()).map(str::to_owned)),_=>return self.fail("use must be a trait name or list")},
                 PropertyKey::Source if kind==NodeKind::Image=>match p.value{PropertyValue::String(v)=>node.payload=Some(v),_=>return self.fail("img src must be a string")},
                 _=>node.set_property(p),
             }
@@ -532,7 +540,8 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
                 matches!(&p.value,PropertyValue::F32(v) if v.is_finite())||
                 matches!(&p.value,PropertyValue::String(v) if ["auto","fit","fill"].contains(&v.as_str()) ||
                     ["px","pt","rem","em","vw","vh","dp","fr"].iter().any(|unit| v.ends_with(unit))),
-            PropertyKey::Pad|PropertyKey::Offset|PropertyKey::View=>matches!(&p.value,PropertyValue::F32(_)|PropertyValue::DimPair(_,_)|PropertyValue::String(_)),
+            PropertyKey::Pad=>matches!(&p.value,PropertyValue::F32(_)|PropertyValue::DimPair(_,_)|PropertyValue::String(_)),
+            PropertyKey::Offset|PropertyKey::View=>matches!(&p.value,PropertyValue::DimPair(_,_)|PropertyValue::String(_)),
             PropertyKey::Background|PropertyKey::Color=>matches!(&p.value,PropertyValue::Rgba(_)),
             PropertyKey::Pack=>matches!(&p.value,PropertyValue::String(v) if ["start","center","end","between","around","evenly"].contains(&v.as_str())),
             PropertyKey::Align=>matches!(&p.value,PropertyValue::String(v) if
@@ -634,7 +643,7 @@ mod tests{
     #[test]
     fn rejects_duplicate_ids_and_unsupported_conditions(){
         assert!(parse_and_check(r#"col(id: "x") { box(id: "x") {} }"#).is_err());
-        assert!(parse_and_check(r#"box() @sm { opacity: 0.5 } {}"#).is_err());
+        assert!(parse_and_check(r#"box() @unknown { opacity: 0.5 } {}"#).is_err());
     }
     #[test]
     fn trait_merge_is_left_to_right_and_state_variants_coexist(){
@@ -653,6 +662,23 @@ mod tests{
     fn parses_equal_fraction_grid_and_nine_way_stack_alignment(){
         assert!(parse_and_check(r#"grid(cols: 2, rows: 2, column_gap: 8px) { box() {} }"#).is_ok());
         assert!(parse_and_check(r#"stack(align: top_left) { box() {} }"#).is_ok());
+    }
+
+    #[test]
+    fn tuple_values_are_typed_for_pin_and_vector_nodes(){
+        let doc=parse_and_check(r#"
+            stack(align: center) {
+                pin(anchor: top_left, offset: [8px, 12px]) {
+                    vector(w: 24px, h: 24px, view: [0, 0]) {
+                        path(d: "M0 0 L24 24")
+                    }
+                }
+            }
+        "#).expect("typecheck");
+        let pin=&doc.root.children[0];
+        assert!(pin.props.iter().any(|property|
+            property.key==PropertyKey::Offset && property.value==PropertyValue::DimPair(8.0,12.0)));
+        assert!(parse_and_check(r#"grid(cols: [100px, 200px]) { box() {} }"#).is_ok());
     }
 
     #[test]
