@@ -11,10 +11,13 @@
 pub mod html_css_converter;
 pub mod hybrid_scene;
 pub mod layout;
+pub mod parser;
 pub mod sgbin;
 pub mod sgbin_writer;
 
 use std::collections::BTreeSet;
+
+pub use parser::{check, parse, parse_and_check, FrontendError, ParseError, ParsedDocument, TypeError};
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
