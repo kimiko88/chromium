@@ -212,10 +212,18 @@ impl ResolvedDocument {
                     return Err(DocumentError::ReservedProperty(prop.key));
                 }
                 match prop.binding {
-                    BindingMode::Signal(index) if index as usize >= self.signals.len() =>
-                        return Err(DocumentError::InvalidSignalIndex(index)),
-                    BindingMode::Signal(_) if matches!(&prop.value, PropertyValue::TokenRef(_)) =>
-                        return Err(DocumentError::InvalidBinding(prop.key)),
+                    BindingMode::Signal(index) => {
+                        let signal = self.signals.get(index as usize)
+                            .ok_or(DocumentError::InvalidSignalIndex(index))?;
+                        let compatible = match signal.kind {
+                            SignalKind::Bool => !matches!(&prop.value, PropertyValue::DimPair(_, _)),
+                            SignalKind::F32 => matches!(&prop.value, PropertyValue::F32(_)),
+                            SignalKind::String => matches!(&prop.value, PropertyValue::String(_)),
+                        };
+                        if !compatible {
+                            return Err(DocumentError::InvalidBinding(prop.key));
+                        }
+                    }
                     BindingMode::Token if !matches!(&prop.value, PropertyValue::TokenRef(_)) =>
                         return Err(DocumentError::InvalidBinding(prop.key)),
                     BindingMode::Literal if matches!(&prop.value, PropertyValue::TokenRef(_)) =>
