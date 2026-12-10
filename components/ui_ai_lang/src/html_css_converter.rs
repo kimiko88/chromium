@@ -719,16 +719,12 @@ fn parse_transform(value: &str) -> Option<Vec<Property>> {
     Some(props)
 }
 
-fn legacy_position_context_is_valid(
-    position: &str,
-    expected: Option<PositionContext>,
-    context: Option<PositionContext>,
-) -> bool {
-    match (position, expected, context) {
-        ("fixed", Some(PositionContext::Viewport), Some(PositionContext::Viewport)) => true,
-        ("absolute", Some(PositionContext::ContainingBlock), Some(PositionContext::ContainingBlock)) => true,
-        _ => false,
-    }
+fn legacy_position_context_is_valid(position: &str, context: Option<PositionContext>) -> bool {
+    matches!(
+        (position, context),
+        ("fixed", Some(PositionContext::Viewport)) |
+        ("absolute", Some(PositionContext::ContainingBlock))
+    )
 }
 
 fn gpu_wrappers(
@@ -736,6 +732,7 @@ fn gpu_wrappers(
     style: &ResolvedStyle,
     ctx: &mut ConversionContext<'_>,
     selector: &str,
+    position_context: Option<PositionContext>,
 ) -> SceneNode {
     if let Some(transform) = style.normal.get("transform") {
         if transform.value != "none" {
@@ -794,16 +791,12 @@ fn gpu_wrappers(
             ctx.issue(selector, IssueSeverity::ForceDeopt,
                 "position:sticky depends on scroll-container constraints and is not equivalent to a static pin");
         } else if position == "fixed" || position == "absolute" {
-            let expected_context = if position == "fixed" {
-                Some(PositionContext::Viewport)
+            if !legacy_position_context_is_valid(position, position_context) {
+                ctx.issue(selector, IssueSeverity::ForceDeopt,
+                    "Blink snapshot did not export the viewport / nearest containing-block identity");
             } else {
-                Some(PositionContext::ContainingBlock)
-            };
-            if expected_context != None && expected_context != Some(PositionContext::Viewport)
-                && expected_context != Some(PositionContext::ContainingBlock) {
-                ctx.issue(selector, IssueSeverity::ForceDeopt, "positioning context is unsupported");
-            } else if expected_context != None {
-                // Validate that every provided inset is an absolute length or auto.
+                // Inset values must be resolved absolute lengths. Auto on one
+                // edge is allowed, but CSS static-position fallback is not.
                 let inset_names = ["top", "right", "bottom", "left"];
                 let mut insets = [None; 4];
                 let mut valid = true;
@@ -823,11 +816,7 @@ fn gpu_wrappers(
                 }
                 let has_horizontal = insets[1].is_some() || insets[3].is_some();
                 let has_vertical = insets[0].is_some() || insets[2].is_some();
-                let context_matches = legacy_position_context_is_valid(position, expected_context, None);
-                if !context_matches {
-                    ctx.issue(selector, IssueSeverity::ForceDeopt,
-                        "Blink snapshot did not export the viewport / nearest containing-block identity");
-                } else if !has_horizontal || !has_vertical {
+                if !has_horizontal || !has_vertical {
                     ctx.issue(selector, IssueSeverity::ForceDeopt,
                         "positioned element lacks a resolvable inset on both axes");
                 } else if valid {
@@ -854,8 +843,6 @@ fn gpu_wrappers(
                     layer.children.push(pin);
                     node = layer;
                 }
-            } else {
-                ctx.issue(selector, IssueSeverity::ForceDeopt, "positioning context is unavailable");
             }
         }
     }
@@ -1124,7 +1111,7 @@ fn convert_node(
 
     node = margin_wrapper(node, &style, sibling_right_to_gap, sibling_bottom_to_gap,
         center_auto_margin, ctx, &selector);
-    Ok(gpu_wrappers(node, &style, ctx, &selector))
+    Ok(gpu_wrappers(node, &style, ctx, &selector, legacy.position_context))
 }
 
 fn collect_legacy_ids(root: &SceneNode) -> BTreeMap<String, u32> {
