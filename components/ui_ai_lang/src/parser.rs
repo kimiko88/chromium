@@ -410,9 +410,9 @@ impl Parser {
         self.signals.push(Signal{kind:SignalKind::Bool,easing:EasingFunction::Linear,source_signal:signal,params:[0.0;3],current_value:0.0,string_value:None});
         for mut p in props.drain(..){
             if matches!(p.key,PropertyKey::NodeId|PropertyKey::TraitUse){return self.fail("conditional block cannot change node identity or traits");}
-            p.binding=BindingMode::Signal(signal);node.set_property(p);
+            p.binding=BindingMode::Signal(signal);node.props.push(p);
         }
-        node.set_property(Property{key:PropertyKey::Condition,value:PropertyValue::String(name.into()),binding:BindingMode::Signal(signal)});
+        node.props.push(Property{key:PropertyKey::Condition,value:PropertyValue::String(name.into()),binding:BindingMode::Signal(signal)});
         Ok(())
     }
     fn node(&mut self,depth:usize)->Result<SceneNode,ParseError>{
@@ -479,10 +479,16 @@ pub fn parse_and_check(source:&str)->Result<ResolvedDocument,FrontendError>{
 
 fn check_node(node:&SceneNode)->Result<(),TypeError>{
     let err=|property:Option<String>,message:String|TypeError{node_id:node.id.clone(),property,message};
-    let mut seen=BTreeSet::new();
+    let mut seen:BTreeMap<PropertyKey,(usize,usize)>=BTreeMap::new();
     for p in &node.props{
-        if !seen.insert(p.key){return Err(err(Some(p.key.source_name().into()),"duplicate property after trait merge".into()));}
-        let ok=match p.key{
+        let counts=seen.entry(p.key).or_insert((0,0));
+        match p.binding { BindingMode::Signal(_)=>counts.1+=1, _=>counts.0+=1 }
+        if counts.0>1 {
+            return Err(err(Some(p.key.source_name().into()),"multiple literal values for the same property".into()));
+        }
+        let ok=if p.binding==BindingMode::Token {
+            matches!(&p.value,PropertyValue::TokenRef(_))
+        } else { match p.key{
             PropertyKey::Opacity=>matches!(&p.value,PropertyValue::F32(v) if (0.0..=1.0).contains(v)),
             PropertyKey::Grow|PropertyKey::Shrink|PropertyKey::Scale=>matches!(&p.value,PropertyValue::F32(v) if v.is_finite()&&*v>=0.0),
             PropertyKey::Width|PropertyKey::Height|PropertyKey::MinWidth|PropertyKey::MaxWidth|PropertyKey::MinHeight|PropertyKey::MaxHeight|
@@ -491,14 +497,20 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             PropertyKey::OffsetX|PropertyKey::OffsetY|PropertyKey::BackdropBlur|PropertyKey::SvgWidth|PropertyKey::SvgHeight|
             PropertyKey::ViewWidth|PropertyKey::ViewHeight=>
                 matches!(&p.value,PropertyValue::F32(v) if v.is_finite())||
-                matches!(&p.value,PropertyValue::String(v) if ["auto","fit","fill"].contains(&v.as_str())),
+                matches!(&p.value,PropertyValue::String(v) if ["auto","fit","fill"].contains(&v.as_str()) ||
+                    ["px","pt","rem","em","vw","vh","dp","fr"].iter().any(|unit| v.ends_with(unit))),
             PropertyKey::Pad=>matches!(&p.value,PropertyValue::F32(_)|PropertyValue::DimPair(_,_)|PropertyValue::String(_)),
             PropertyKey::Background|PropertyKey::Color=>matches!(&p.value,PropertyValue::Rgba(_)),
             PropertyKey::Pack=>matches!(&p.value,PropertyValue::String(v) if ["start","center","end","between","around","evenly"].contains(&v.as_str())),
             PropertyKey::Align=>matches!(&p.value,PropertyValue::String(v) if ["start","center","end","stretch","baseline"].contains(&v.as_str())),
             PropertyKey::Condition=>matches!(&p.value,PropertyValue::String(_)),
-            _=>matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(_)|PropertyValue::Rgba(_)|PropertyValue::TokenRef(_)),
-        };
+            PropertyKey::TextAs|PropertyKey::GridColumns|PropertyKey::GridRows|PropertyKey::Direction|
+            PropertyKey::Role|PropertyKey::Anchor|PropertyKey::Fit|PropertyKey::InputKind|
+            PropertyKey::Name|PropertyKey::Placeholder|PropertyKey::Alt|PropertyKey::Action|
+            PropertyKey::Border|PropertyKey::Shadow|PropertyKey::PathData|PropertyKey::FormMethod=>
+                matches!(&p.value,PropertyValue::String(_)),
+            _=>matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(_)|PropertyValue::Rgba(_)),
+        }};
         if !ok{return Err(err(Some(p.key.source_name().into()),format!("value has invalid type for {:?}",p.key)));}
     }
     match node.kind{
