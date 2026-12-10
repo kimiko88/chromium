@@ -511,6 +511,79 @@ mod tests {
     }
 
     #[test]
+    fn grow_spacers_absorb_remaining_main_axis_space() {
+        let mut root = SceneNode::new(NodeKind::Row);
+        root.set_property(number_prop(PropertyKey::Width, 100.0));
+        root.set_property(number_prop(PropertyKey::Height, 20.0));
+
+        let mut leading = SceneNode::new(NodeKind::Spacer);
+        leading.set_property(number_prop(PropertyKey::Grow, 1.0));
+        let mut item = SceneNode::new(NodeKind::Box);
+        item.set_property(number_prop(PropertyKey::Width, 20.0));
+        item.set_property(number_prop(PropertyKey::Height, 10.0));
+        let mut trailing = SceneNode::new(NodeKind::Spacer);
+        trailing.set_property(number_prop(PropertyKey::Grow, 1.0));
+        root.children.extend([leading, item, trailing]);
+
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let result = compute_layout(&view, Constraints::default()).expect("layout");
+        assert_eq!(result.boxes[1].width, 40.0);
+        assert_eq!(result.boxes[2].x, 40.0);
+        assert_eq!(result.boxes[3].x, 60.0);
+        assert_eq!(result.boxes[3].width, 40.0);
+    }
+
+    #[test]
+    fn grid_uses_explicit_columns_and_independent_axis_gaps() {
+        let mut root = SceneNode::new(NodeKind::Grid);
+        root.set_property(Property::literal(PropertyKey::GridColumns,
+            PropertyValue::String("repeat(2, 1fr)".into())));
+        root.set_property(number_prop(PropertyKey::ColumnGap, 4.0));
+        root.set_property(number_prop(PropertyKey::RowGap, 4.0));
+        root.set_property(number_prop(PropertyKey::Width, 100.0));
+        root.set_property(number_prop(PropertyKey::Height, 40.0));
+        for _ in 0..4 {
+            let mut item = SceneNode::new(NodeKind::Box);
+            item.set_property(number_prop(PropertyKey::Width, 10.0));
+            item.set_property(number_prop(PropertyKey::Height, 5.0));
+            root.children.push(item);
+        }
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let result = compute_layout(&view, Constraints::default()).expect("layout");
+        assert_eq!(result.boxes[1].x, 0.0);
+        assert_eq!(result.boxes[2].x, 52.0);
+        assert_eq!(result.boxes[3].y, 22.0);
+        assert_eq!(result.boxes[4].y, 22.0);
+    }
+
+    #[test]
+    fn layout_resolves_theme_tokens_before_measuring_padding() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        root.set_property(Property {
+            key: PropertyKey::Pad,
+            value: PropertyValue::TokenRef(0),
+            binding: crate::BindingMode::Token,
+        });
+        let mut item = SceneNode::new(NodeKind::Box);
+        item.set_property(number_prop(PropertyKey::Width, 10.0));
+        item.set_property(number_prop(PropertyKey::Height, 5.0));
+        root.children.push(item);
+        let mut document = ResolvedDocument::new(root);
+        document.theme.push(crate::ThemeToken {
+            namespace: crate::ThemeNamespace::Space,
+            name: "space_card".into(),
+            value: PropertyValue::DimPair(4.0, 8.0),
+        });
+        let bytes = write_sgbin(&document).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let result = compute_layout(&view, Constraints::default()).expect("layout");
+        assert_eq!(result.boxes[0].width, 26.0);
+        assert_eq!(result.boxes[0].height, 13.0);
+    }
+
+    #[test]
     fn rejects_invalid_constraints() {
         assert_eq!(Constraints::new(4.0, 2.0, 0.0, 4.0), Err(LayoutError::InvalidConstraints));
     }
