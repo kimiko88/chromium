@@ -355,6 +355,7 @@ impl<'a> ConversionContext<'a> {
         self.signals.push(Signal {
             kind: SignalKind::Bool, easing: EasingFunction::Linear, source_signal: index,
             params: [0.0, 0.0, 0.0], current_value: if current { 1.0 } else { 0.0 },
+            string_value: None,
         });
         self.state_signals.insert(key, index);
         index
