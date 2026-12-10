@@ -222,7 +222,8 @@ impl<'a> SceneGraphView<'a> {
             if !(1..=3).contains(&kind) || easing > 2 { return Err(SgbinParseError::InvalidSignalTable); }
             let params = [f32_at(bytes, offset + 8)?, f32_at(bytes, offset + 12)?, f32_at(bytes, offset + 16)?];
             let current_value = f32_at(bytes, offset + 20)?;
-            if params.iter().any(|value| !value.is_finite()) || !current_value.is_finite() {
+            if params.iter().any(|value| !value.is_finite()) || !current_value.is_finite() ||
+                (kind == 1 && current_value != 0.0 && current_value != 1.0) {
                 return Err(SgbinParseError::InvalidSignalValue);
             }
             signals.push(SignalView {
