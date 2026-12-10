@@ -562,10 +562,12 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
     let err=|property:Option<String>,message:String|TypeError{node_id:node.id.clone(),property,message};
     let mut seen:BTreeMap<PropertyKey,(usize,usize)>=BTreeMap::new();
     for p in &node.props{
-        let counts=seen.entry(p.key).or_insert((0,0));
-        match p.binding { BindingMode::Signal(_)=>counts.1+=1, _=>counts.0+=1 }
-        if counts.0>1 {
-            return Err(err(Some(p.key.source_name().into()),"multiple literal values for the same property".into()));
+        if p.key != PropertyKey::Condition {
+            let counts=seen.entry(p.key).or_insert((0,0));
+            match p.binding { BindingMode::Signal(_)=>counts.1+=1, _=>counts.0+=1 }
+            if counts.0>1 {
+                return Err(err(Some(p.key.source_name().into()),"multiple literal values for the same property".into()));
+            }
         }
         let ok=if p.binding==BindingMode::Token {
             matches!(&p.value,PropertyValue::TokenRef(_))
