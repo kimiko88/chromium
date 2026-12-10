@@ -144,7 +144,10 @@ impl<'a> HybridScene<'a> {
     /// Append a runtime signal used by overlay properties. Indices are stable
     /// for the lifetime of this HybridScene.
     pub fn add_signal(&mut self, signal: Signal) -> Result<u32, HybridError> {
-        if !signal.current_value.is_finite() || signal.params.iter().any(|value| !value.is_finite()) {
+        if !signal.current_value.is_finite() || signal.params.iter().any(|value| !value.is_finite()) ||
+            (signal.kind == crate::SignalKind::Bool &&
+                signal.current_value != 0.0 && signal.current_value != 1.0) ||
+            ((signal.kind == crate::SignalKind::String) != signal.string_value.is_some()) {
             return Err(HybridError::InvalidSignalValue(u32::MAX));
         }
         let index = u32::try_from(self.overlay_signals.len())
@@ -157,6 +160,9 @@ impl<'a> HybridScene<'a> {
         if !value.is_finite() { return Err(HybridError::InvalidSignalValue(index)); }
         let signal = self.overlay_signals.get_mut(index as usize)
             .ok_or(HybridError::InvalidSignalIndex(index))?;
+        if signal.kind == crate::SignalKind::Bool && value != 0.0 && value != 1.0 {
+            return Err(HybridError::InvalidSignalValue(index));
+        }
         signal.current_value = value;
         Ok(())
     }
