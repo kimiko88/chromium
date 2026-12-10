@@ -453,12 +453,23 @@ impl Parser {
         let props=self.properties(TokenKind::RParen)?;
         self.punct(TokenKind::RParen,"')'")?;
         let mut node=SceneNode::new(kind);let mut uses=Vec::new();
-        for p in props{
+        for mut p in props{
             match p.key{
                 PropertyKey::NodeId=>match p.value{PropertyValue::String(v)=>node.id=Some(v),_=>return self.fail("id must be a string")},
                 PropertyKey::TraitUse=>match p.value{PropertyValue::String(v)=>uses.extend(v.split(|ch:char| ch==',' || ch.is_whitespace()).filter(|s|!s.is_empty()).map(str::to_owned)),_=>return self.fail("use must be a trait name or list")},
                 PropertyKey::Source if kind==NodeKind::Image=>match p.value{PropertyValue::String(v)=>node.payload=Some(v),_=>return self.fail("img src must be a string")},
                 PropertyKey::PathData if kind==NodeKind::Path=>match p.value{PropertyValue::String(v)=>node.payload=Some(v),_=>return self.fail("path data must be a string")},
+                PropertyKey::TextAs if kind!=NodeKind::Text=>{
+                    match &p.value {
+                        PropertyValue::String(role) if ["main","nav","header","footer","section","article","aside","list","item"].contains(&role.as_str()) => {
+                            p.key=PropertyKey::Role;
+                            node.set_property(p);
+                        }
+                        _=>return self.fail("container 'as' must be a semantic role; text 'as' must be h1..h4, p or label"),
+                    }
+                }
+                PropertyKey::Blend if kind!=NodeKind::Layer=>return self.fail("blend is only valid on layer nodes"),
+                PropertyKey::OnClick|PropertyKey::OnHover if kind!=NodeKind::Interact=>return self.fail("on_click/on_hover are only valid on interact nodes"),
                 _=>node.set_property(p),
             }
         }
@@ -677,6 +688,24 @@ mod tests{
         assert!(parse_and_check(r#"col(id: "x") { box(id: "x") {} }"#).is_err());
         assert!(parse_and_check(r#"box() @unknown { opacity: 0.5 } {}"#).is_err());
     }
+    #[test]
+    fn as_property_is_typed_by_node_kind_and_interactions_are_scoped(){
+        let doc=parse_and_check(r#"
+            col(as: main) {
+                text(as: h1) "Title"
+                layer(blend: multiply) { box() {} }
+                interact(on_click: "save", on_hover: "preview") {
+                    btn(action: "save") "Save"
+                }
+            }
+        "#).expect("typecheck");
+        assert!(doc.root.props.iter().any(|property|property.key==PropertyKey::Role));
+        assert_eq!(doc.root.children[0].props.iter().find(|p|p.key==PropertyKey::TextAs)
+            .map(|p|p.value.clone()),Some(PropertyValue::String("h1".into())));
+        assert!(parse_and_check(r#"col(as: h1) {}"#).is_err());
+        assert!(parse_and_check(r#"box(on_click: "save") {}"#).is_err());
+    }
+
     #[test]
     fn trait_merge_is_left_to_right_and_state_variants_coexist(){
         let doc=parse_and_check(r#"
