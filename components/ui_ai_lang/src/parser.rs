@@ -458,10 +458,14 @@ impl Parser {
                 PropertyKey::NodeId=>match p.value{PropertyValue::String(v)=>node.id=Some(v),_=>return self.fail("id must be a string")},
                 PropertyKey::TraitUse=>match p.value{PropertyValue::String(v)=>uses.extend(v.split(|ch:char| ch==',' || ch.is_whitespace()).filter(|s|!s.is_empty()).map(str::to_owned)),_=>return self.fail("use must be a trait name or list")},
                 PropertyKey::Source if kind==NodeKind::Image=>match p.value{PropertyValue::String(v)=>node.payload=Some(v),_=>return self.fail("img src must be a string")},
+                PropertyKey::PathData if kind==NodeKind::Path=>match p.value{PropertyValue::String(v)=>node.payload=Some(v),_=>return self.fail("path data must be a string")},
                 _=>node.set_property(p),
             }
         }
         if let TokenKind::String(text)=self.current().kind.clone(){self.advance();node.payload=Some(text);}
+        if kind==NodeKind::Input && !node.props.iter().any(|property|property.key==PropertyKey::InputKind) {
+            node.set_property(Property{key:PropertyKey::InputKind,value:PropertyValue::String("text".into()),binding:BindingMode::Literal});
+        }
         let conditions=self.conditions()?;
         if matches!(self.current().kind,TokenKind::LBrace){
             self.advance();
@@ -561,6 +565,18 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             _=>matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(_)|PropertyValue::Rgba(_)),
         }};
         if !ok{return Err(err(Some(p.key.source_name().into()),format!("value has invalid type for {:?}",p.key)));}
+        let string_value=match &p.value{PropertyValue::String(value)=>Some(value.as_str()),_=>None};
+        let allowed=match p.key{
+            PropertyKey::TextAs=>string_value.is_some_and(|v|["h1","h2","h3","h4","p","label"].contains(&v)),
+            PropertyKey::Direction=>string_value.is_some_and(|v|["row","col"].contains(&v)),
+            PropertyKey::Anchor=>string_value.is_some_and(|v|["top_left","top_right","bottom_left","bottom_right","center"].contains(&v)),
+            PropertyKey::Fit=>string_value.is_some_and(|v|["cover","contain","fill"].contains(&v)),
+            PropertyKey::InputKind=>string_value.is_some_and(|v|["text","email","password","number","checkbox"].contains(&v)),
+            PropertyKey::FormMethod=>string_value.is_some_and(|v|["get","post"].contains(&v)),
+            PropertyKey::Role=>string_value.is_some_and(|v|["main","nav","header","footer","section","article","aside","list","item"].contains(&v)),
+            _=>true,
+        };
+        if !allowed{return Err(err(Some(p.key.source_name().into()),"invalid enum value for typed property".into()));}
     }
     match node.kind{
         NodeKind::Layer|NodeKind::Transform|NodeKind::Clip|NodeKind::Effect|NodeKind::Interact|NodeKind::Pin if node.children.len()!=1=>
@@ -569,6 +585,19 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             return Err(err(None,"leaf node cannot contain children".into())),
         NodeKind::Image if node.payload.is_none()||!node.props.iter().any(|p|p.key==PropertyKey::Alt)=>
             return Err(err(None,"img requires src and alt".into())),
+        NodeKind::Text if node.payload.is_none()=>
+            return Err(err(None,"text requires a string payload".into())),
+        NodeKind::Path if node.payload.is_none()=>
+            return Err(err(None,"path requires d path-data payload".into())),
+        NodeKind::Pin if !node.props.iter().any(|p|p.key==PropertyKey::Anchor)=>
+            return Err(err(None,"pin requires an anchor".into())),
+        NodeKind::Flex=>{
+            if let Some(direction)=node.props.iter().find(|p|p.key==PropertyKey::Direction) {
+                if !matches!(&direction.value,PropertyValue::String(v) if v=="row"||v=="col") {
+                    return Err(err(Some("dir".into()),"flex direction must be row or col".into()));
+                }
+            }
+        }
         NodeKind::Form=>{
             if let Some(method)=node.props.iter().find(|p|p.key==PropertyKey::FormMethod){
                 if !matches!(&method.value,PropertyValue::String(v) if v=="get"||v=="post"){
