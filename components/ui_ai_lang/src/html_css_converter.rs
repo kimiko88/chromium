@@ -875,7 +875,28 @@ fn convert_node(
 ) -> Result<SceneNode, ConverterError> {
     if depth > 256 { return Err(ConverterError::RecursionLimit); }
     if legacy.node_type == LegacyNodeType::Text {
-        return Ok(SceneNode::new(NodeKind::Text).with_payload(legacy.text.clone().unwrap_or_default()));
+        let selector = selector_for(legacy);
+        let style = resolve_style(legacy, ctx.stylesheet_index, &mut ctx.report);
+        let mut text_node = SceneNode::new(NodeKind::Text)
+            .with_payload(legacy.text.clone().unwrap_or_default());
+        text_node.id = legacy.id.clone();
+        add_normal_style(&mut text_node, &style, ctx);
+        if let Some(intrinsic) = &legacy.intrinsic_size {
+            if !intrinsic.width.is_finite() || !intrinsic.height.is_finite() {
+                ctx.issue(&selector, IssueSeverity::ForceDeopt,
+                    "Blink text intrinsic measurement is not finite");
+            } else {
+                append_property(&mut text_node, PropertyKey::IntrinsicWidth,
+                    PropertyValue::F32(intrinsic.width), BindingMode::Literal);
+                append_property(&mut text_node, PropertyKey::IntrinsicHeight,
+                    PropertyValue::F32(intrinsic.height), BindingMode::Literal);
+            }
+        } else {
+            ctx.issue(&selector, IssueSeverity::ForceDeopt,
+                "text node has no Blink shaping / line-box measurement");
+        }
+        apply_state_styles(&mut text_node, legacy, &style, ctx);
+        return Ok(text_node);
     }
 
     let selector = selector_for(legacy);
@@ -891,8 +912,11 @@ fn convert_node(
     if style.normal.get("table-layout").map(|d| d.value.as_str()) == Some("auto") {
         ctx.issue(&selector, IssueSeverity::ForceDeopt, "table-layout:auto depends on the full table formatting algorithm");
     }
-    if legacy.tag.eq_ignore_ascii_case("table") && style.normal.get("table-layout").is_some() {
-        ctx.issue(&selector, IssueSeverity::ForceDeopt, "table layout requires Blink's table algorithm");
+    if ["table", "thead", "tbody", "tfoot", "tr", "td", "th"].iter()
+        .any(|tag| legacy.tag.eq_ignore_ascii_case(tag)) ||
+        style.normal.get("display").is_some_and(|d| d.value.starts_with("table")) {
+        ctx.issue(&selector, IssueSeverity::ForceDeopt,
+            "HTML/CSS table formatting requires Blink's table layout algorithm");
     }
 
     let kind = node_kind(legacy, &style, ctx);
@@ -939,15 +963,20 @@ fn convert_node(
 
     let row_parent = matches!(kind, NodeKind::Row);
     let col_parent = matches!(kind, NodeKind::Col | NodeKind::Form);
-    let right_gap = if row_parent && !node.props.iter().any(|p| p.key == PropertyKey::Gap) {
+    let right_gap = if row_parent && !node.props.iter().any(|p|
+        p.key == PropertyKey::Gap || p.key == PropertyKey::ColumnGap) {
         sibling_margin(&legacy.children, ctx.stylesheet_index, "margin-right")
     } else { None };
-    let bottom_gap = if col_parent && !node.props.iter().any(|p| p.key == PropertyKey::Gap) {
+    let bottom_gap = if col_parent && !node.props.iter().any(|p|
+        p.key == PropertyKey::Gap || p.key == PropertyKey::RowGap) {
         sibling_margin(&legacy.children, ctx.stylesheet_index, "margin-bottom")
     } else { None };
-    if let Some(gap) = right_gap.or(bottom_gap) {
-        append_property(&mut node, PropertyKey::Gap, PropertyValue::F32(gap), BindingMode::Literal);
-        ctx.issue(&selector, IssueSeverity::Info, "uniform sibling margin was lowered to the parent gap");
+    if let Some(gap) = right_gap {
+        append_property(&mut node, PropertyKey::ColumnGap, PropertyValue::F32(gap), BindingMode::Literal);
+        ctx.issue(&selector, IssueSeverity::Info, "uniform sibling margin was lowered to column-gap");
+    } else if let Some(gap) = bottom_gap {
+        append_property(&mut node, PropertyKey::RowGap, PropertyValue::F32(gap), BindingMode::Literal);
+        ctx.issue(&selector, IssueSeverity::Info, "uniform sibling margin was lowered to row-gap");
     }
     for child in &legacy.children {
         let child_auto_margin = auto_center_required(std::slice::from_ref(child), ctx.stylesheet_index);
@@ -1005,7 +1034,7 @@ fn collect_legacy_ids(root: &SceneNode) -> BTreeMap<String, u32> {
 }
 
 fn extract_theme(root: &mut SceneNode, inherited: &mut Vec<ThemeToken>) {
-    let mut counts: HashMap<(PropertyKey, String), usize> = HashMap::new();
+    let mut counts: BTreeMap<(PropertyKey, String), usize> = BTreeMap::new();
     let mut stack = vec![&*root];
     while let Some(node) = stack.pop() {
         for prop in &node.props {
@@ -1102,7 +1131,7 @@ fn finalize(
     let sgbin = write_sgbin(&resolved)?;
     let deopt_score = context.report.issues.iter().map(|issue| match issue.severity {
         IssueSeverity::Info => 1, IssueSeverity::Approx => 10, IssueSeverity::ForceDeopt => 100,
-    }).sum();
+    }).fold(0u32, u32::saturating_add);
     Ok(ConvertedPage {
         resolved, sgbin, source_text, legacy_id_map,
         class_state_map: context.class_state_map, report: context.report, deopt_score,
