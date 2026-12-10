@@ -274,8 +274,45 @@ fn resolve_style(
         }
     }
 
+    let mut resolved_normal = winner_map(normal.into_iter());
+    // Blink exports matched declarations after stylesheet loading. Expand only
+    // simple shorthand values here; complex values stay on the Blink path.
+    for shorthand in ["margin", "padding"] {
+        if let Some(declaration) = resolved_normal.get(shorthand).cloned() {
+            let tokens: Vec<&str> = declaration.value.split_whitespace().collect();
+            let expanded = match tokens.as_slice() {
+                [all] => Some([*all, *all, *all, *all]),
+                [vertical, horizontal] => Some([*vertical, *horizontal, *vertical, *horizontal]),
+                [top, horizontal, bottom] => Some([*top, *horizontal, *bottom, *horizontal]),
+                [top, right, bottom, left] => Some([*top, *right, *bottom, *left]),
+                _ => None,
+            };
+            if let Some(values) = expanded {
+                let names = match shorthand {
+                    "margin" => ["margin-top", "margin-right", "margin-bottom", "margin-left"],
+                    _ => ["padding-top", "padding-right", "padding-bottom", "padding-left"],
+                };
+                for (name, value) in names.into_iter().zip(values) {
+                    let mut longhand = declaration.clone();
+                    longhand.property = name.to_owned();
+                    longhand.value = value.to_owned();
+                    let replace = resolved_normal.get(name)
+                        .map(|current| longhand.priority.key() > current.priority.key())
+                        .unwrap_or(true);
+                    if replace { resolved_normal.insert(name.to_owned(), longhand); }
+                }
+            } else {
+                report.issues.push(ConversionIssue {
+                    selector: declaration.selector.clone(),
+                    severity: IssueSeverity::ForceDeopt,
+                    reason: format!("{shorthand} shorthand contains a complex value that cannot be safely expanded"),
+                });
+            }
+        }
+    }
+
     ResolvedStyle {
-        normal: winner_map(normal.into_iter()),
+        normal: resolved_normal,
         pseudo: pseudo.into_iter().map(|(state, declarations)| (state, winner_map(declarations.into_iter()))).collect(),
         class_state: classes.into_iter().map(|(name, declarations)| (name, winner_map(declarations.into_iter()))).collect(),
     }
@@ -500,12 +537,36 @@ fn node_kind(node: &LegacyNode, style: &ResolvedStyle, ctx: &mut ConversionConte
     }
 }
 
+fn add_box_padding(node: &mut SceneNode, style: &ResolvedStyle, ctx: &mut ConversionContext<'_>) {
+    let names = ["padding-top", "padding-right", "padding-bottom", "padding-left"];
+    if !names.iter().any(|name| style.normal.contains_key(*name)) { return; }
+    let mut edges = [0.0f32; 4];
+    for (index, name) in names.iter().enumerate() {
+        if let Some(declaration) = style.normal.get(*name) {
+            if let Some(value) = parse_length(&declaration.value) {
+                edges[index] = value;
+            } else {
+                ctx.issue(&declaration.selector, IssueSeverity::ForceDeopt,
+                    format!("{name}: {} is not a finite absolute length", declaration.value));
+                return;
+            }
+        }
+    }
+    let value = if edges[0] == edges[2] && edges[1] == edges[3] {
+        PropertyValue::DimPair(edges[0], edges[1])
+    } else {
+        PropertyValue::String(format!("{}px {}px {}px {}px", edges[0], edges[1], edges[2], edges[3]))
+    };
+    append_property(node, PropertyKey::Pad, value, BindingMode::Literal);
+}
+
 fn add_normal_style(node: &mut SceneNode, style: &ResolvedStyle, ctx: &mut ConversionContext<'_>) {
     for declaration in style.normal.values() {
         let name = declaration.property.as_str();
         if matches!(name, "display" | "position" | "transform" | "overflow" | "backdrop-filter" |
             "float" | "table-layout" | "margin" | "margin-top" | "margin-right" |
             "margin-bottom" | "margin-left" | "flex-direction" | "content" |
+            "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" |
             "opacity" | "z-index") {
             continue;
         }
@@ -516,6 +577,7 @@ fn add_normal_style(node: &mut SceneNode, style: &ResolvedStyle, ctx: &mut Conve
                 format!("CSS declaration {name}: {} is not represented by the UI-AI property set", declaration.value));
         }
     }
+    add_box_padding(node, style, ctx);
     if let Some(inline) = style.normal.get("gap").or_else(|| style.normal.get("column-gap")).or_else(|| style.normal.get("row-gap")) {
         if let Some(value) = parse_length(&inline.value) {
             if !node.props.iter().any(|prop| prop.key == PropertyKey::Gap) {
@@ -574,10 +636,25 @@ fn apply_state_styles(
 
 fn margin_wrapper(node: SceneNode, style: &ResolvedStyle, suppress_right: bool, suppress_bottom: bool,
                   suppress_auto: bool, ctx: &mut ConversionContext<'_>, selector: &str) -> SceneNode {
+    let names = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
+    for name in names {
+        if let Some(declaration) = style.normal.get(name) {
+            if parse_length(&declaration.value).is_none() && declaration.value.trim() != "auto" {
+                ctx.issue(selector, IssueSeverity::ForceDeopt,
+                    format!("{name}: {} cannot be represented by border-box spacing", declaration.value));
+                return node;
+            }
+        }
+    }
     let top = read_length(style, "margin-top").unwrap_or(0.0);
     let mut right = read_length(style, "margin-right").unwrap_or(0.0);
     let bottom = if suppress_bottom { 0.0 } else { read_length(style, "margin-bottom").unwrap_or(0.0) };
     let mut left = read_length(style, "margin-left").unwrap_or(0.0);
+    if [top, right, bottom, left].iter().any(|value| *value < 0.0) {
+        ctx.issue(selector, IssueSeverity::ForceDeopt,
+            "negative CSS margins cannot be lowered to non-negative padding without changing geometry");
+        return node;
+    }
     if suppress_right { right = 0.0; }
     if suppress_auto { left = 0.0; right = 0.0; }
 
