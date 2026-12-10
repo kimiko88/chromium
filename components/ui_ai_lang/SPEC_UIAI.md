@@ -13,8 +13,9 @@ This file is the normative contract for the Rust crate in this directory.
   The layout adapter uses explicit intrinsic measurements supplied by Blink.
 - layer, transform, clip and effect are layout-transparent compositor wrappers.
   Their mutation must be classified as compositor-only.
-- #![forbid(unsafe_code)] is mandatory in this crate. Any future mmap or FFI
-  must live behind a separate, audited boundary crate; this crate reads &[u8].
+- #![forbid(unsafe_code)] is mandatory in the core Rust crate. CXX FFI lives
+  in a separate Blink-only boundary crate; the core reads &[u8] and contains
+  no unsafe code or mmap implementation.
 - No mock, placeholder or silent fallback is permitted. Every unsupported or
   approximated input construct produces a ConversionIssue.
 
@@ -129,3 +130,94 @@ CSS constructs. Hybrid tests cover generation invalidation, replace / hide /
 ordered child patches, stale references, cycles and deterministic nested
 layout. Integration tests must use Blink-produced snapshots and compare the
 result against legacy Blink geometry and state transitions.
+
+
+## 7. Chromium implementation profile and integration status
+
+### UI-AI parser and checker
+
+\`src/parser.rs\` implements a bounded LL(1) lexer/parser and a static checker
+for the supported canonical grammar. It parses state and animation
+declarations, themes, traits, local properties, nodes and conditional blocks.
+Trait properties merge left-to-right, with local values taking precedence.
+Unknown properties, malformed tuple values, duplicate IDs and invalid typed
+values are errors.
+
+The current frontend parses the state conditions \`@sm\`, \`@md\`, \`@lg\`,
+\`@xl\`, \`@dark\`, \`@hover\`, \`@focus\`, \`@active\`, \`@disabled\`,
+\`@invalid\` and \`@checked\`. It represents each condition with a boolean
+signal. A viewport/color-scheme environment provider and DOM event dispatcher
+must still update those signals at runtime; the parser does not claim that
+those platform events are connected.
+
+The supported typed extensions include grid column/row definitions, a
+two-component \`offset\` for pins, a two-component \`view\` pair, \`spacer(min:)\`,
+blend modes and explicit \`on_click\` / \`on_hover\` action bindings. The layout
+engine supports equal \`1fr\` tracks; unsupported track functions return
+\`UnsupportedGridTracks\`.
+
+### Blink BDS1 snapshot bridge
+
+The Blink-side producer is
+\`third_party/blink/renderer/core/ui_ai/blink_scene_snapshot_builder.cc\`.
+It updates Blink style/layout on the owning sequence, walks the real DOM,
+reads computed style through Blink's CSS style declaration API and writes a
+bounded BDS1 record stream. It does not parse source HTML/CSS or implement a
+second selector engine.
+
+BDS1 has a 20-byte header:
+
+| Offset | Field | Type |
+|---:|---|---|
+| \`0x00\` | magic \`BDS1\` | 4 bytes |
+| \`0x04\` | major \`1\` | u16 |
+| \`0x06\` | minor \`0\` | u16 |
+| \`0x08\` | total byte length | u32 |
+| \`0x0C\` | node count | u32 |
+| \`0x10\` | flags | u32 |
+
+Flag bit 0 means the snapshot contains computed-style winners only. Each
+recursive node record contains type/flags, attribute/declaration/child counts,
+UTF-8 length-prefixed tag and text, optional intrinsic box dimensions, then
+attribute pairs, computed property/value pairs and child records. The Rust
+reader enforces depth, node, string and total-buffer bounds.
+
+The current producer sets the computed-style-only flag. This is deliberate:
+it does not yet export matched selector candidates, cascade origin/importance/
+layer/specificity, pseudo-state variants or class-state variants. The Rust
+converter therefore records \`ForceDeopt\` for this snapshot, and the caller
+must retain Blink rendering. Text nodes also receive \`ForceDeopt\` until
+shaping runs, bidi, font fallback and line-break data are exported.
+
+### FFI boundary
+
+\`third_party/blink/renderer/core/ui_ai/bridge.rs\` is the only Rust file in
+this integration with an unsafe allowance. It is built as
+\`ui_ai_blink_ffi\`; \`ui_ai_lang\` remains \`#![forbid(unsafe_code)]\`. The Blink
+entry point \`ConvertDocumentToUiAi(Document&)\` returns status, deopt score,
+SGBIN and diagnostics. Status 0 means no ForceDeopt issue, 1 means conversion
+was produced but Blink fallback is required, and 2 means snapshot/conversion
+failure.
+
+The entry point is an export/diagnostic bridge, not a renderer switch. It is
+not yet called by Blink's paint/compositing pipeline. In particular, it does
+not replace LayoutNG, paint property trees, hit testing, accessibility,
+selection, event dispatch or the compositor.
+
+### Runtime invalidation classes
+
+\`HybridScene\` reports \`SceneInvalidation::CompositorOnly\` when an overlay or
+signal update changes only opacity, z, transform, clip, radius, shadow or
+backdrop effect properties. Size, text/payload, structural and other
+layout-affecting changes report \`Layout\`. Structural patch changes always
+report \`Layout\`. These classifications are available to the future
+compositor/renderer adapter; they do not themselves schedule a Chromium
+compositor frame.
+
+### Verification status
+
+Rust unit tests are included in the GN target with
+\`build_native_rust_unit_tests = true\`. This branch has not been built with
+\`gn gen\` / \`autoninja\` in a configured Chromium checkout during this change.
+The C++ Blink bridge, generated CXX bindings and Rust test target must pass
+the normal Chromium build before the draft can be considered verified.
