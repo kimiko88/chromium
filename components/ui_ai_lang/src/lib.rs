@@ -307,7 +307,15 @@ fn write_node(node: &SceneNode, depth: usize, out: &mut String, signals: &[Signa
         let _ = write!(out, "id: \"{}\"", escape_string(id));
         first = false;
     }
+    if node.kind == NodeKind::Image {
+        if let Some(source) = &node.payload {
+            if !first { let _ = write!(out, ", "); }
+            let _ = write!(out, "src: \"{}\"", escape_string(source));
+            first = false;
+        }
+    }
     for prop in &node.props {
+        if prop.key == PropertyKey::Condition { continue; }
         match prop.binding {
             BindingMode::Signal(signal) if signals.get(signal as usize)
                 .is_some_and(|value| value.kind == SignalKind::Bool) => {
@@ -326,22 +334,46 @@ fn write_node(node: &SceneNode, depth: usize, out: &mut String, signals: &[Signa
         }
     }
     let _ = write!(out, ")");
-    if node.children.is_empty() && node.payload.is_some() && !has_conditional {
-        let _ = writeln!(out, " \"{}\"", escape_string(node.payload.as_deref().unwrap_or_default()));
+    let trailing_payload = if node.kind == NodeKind::Image { None }
+        else if node.kind == NodeKind::Path { None }
+        else { node.payload.as_deref() };
+    if let Some(payload) = trailing_payload {
+        let _ = write!(out, " \"{}\"", escape_string(payload));
+    }
+    if node.children.is_empty() && !has_conditional {
+        let _ = writeln!(out);
         return;
     }
-    let _ = writeln!(out, " {{");
-    if let Some(payload) = &node.payload {
-        let _ = writeln!(out, "{}  \"{}\"", indent, escape_string(payload));
-    }
     for prop in &node.props {
+        if prop.key == PropertyKey::Condition { continue; }
         if let BindingMode::Signal(signal) = prop.binding {
             if signals.get(signal as usize).is_some_and(|value| value.kind == SignalKind::Bool) {
-                let _ = writeln!(out, "{}  @signal($signal_{signal}) {{ {}: {} }}",
-                    indent, prop.key.source_name(), format_value(&prop.value));
+                let condition = node.props.iter().find_map(|candidate| {
+                    if candidate.key != PropertyKey::Condition { return None; }
+                    match (&candidate.value, candidate.binding) {
+                        (PropertyValue::String(name), BindingMode::Literal) => Some(name.as_str()),
+                        _ => None,
+                    }
+                });
+                match condition {
+                    Some(name) if matches!(name, "hover" | "focus" | "active" | "disabled" |
+                        "invalid" | "checked" | "sm" | "md" | "lg" | "xl" | "dark") => {
+                        let _ = write!(out, " @{name} {{ {}: {} }}",
+                            prop.key.source_name(), format_value(&prop.value));
+                    }
+                    _ => {
+                        let _ = write!(out, " @signal($signal_{signal}) {{ {}: {} }}",
+                            prop.key.source_name(), format_value(&prop.value));
+                    }
+                }
             }
         }
     }
+    if node.children.is_empty() {
+        let _ = writeln!(out);
+        return;
+    }
+    let _ = writeln!(out, " {{");
     for child in &node.children { write_node(child, depth + 1, out, signals); }
     let _ = writeln!(out, "{indent}}}");
 }
