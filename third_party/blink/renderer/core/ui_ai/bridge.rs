@@ -7,6 +7,10 @@
 
 #![allow(unsafe_code)]
 
+chromium::import! {
+    "//components/ui_ai_lang:ui_ai_lang";
+}
+
 #[cxx::bridge(namespace = "blink::ui_ai")]
 mod ffi {
     struct ConversionResult {
