@@ -798,6 +798,37 @@ mod tests {
     }
 
     #[test]
+    fn auto_sized_grid_uses_equal_track_widths_without_mutating_child_measurements() {
+        let mut root = SceneNode::new(NodeKind::Grid);
+        root.set_property(Property::literal(PropertyKey::GridColumns, PropertyValue::F32(2.0)));
+        for width in [10.0, 20.0] {
+            let mut item = SceneNode::new(NodeKind::Box);
+            item.set_property(number_prop(PropertyKey::Width, width));
+            item.set_property(number_prop(PropertyKey::Height, 5.0));
+            root.children.push(item);
+        }
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let result = compute_layout(&view, Constraints::default()).expect("layout");
+        assert_eq!(result.boxes[0].width, 40.0);
+        assert_eq!(result.boxes[1].width, 10.0);
+        assert_eq!(result.boxes[2].width, 20.0);
+        assert_eq!(result.boxes[2].x, 20.0);
+    }
+
+    #[test]
+    fn relative_grid_track_functions_are_rejected() {
+        let mut root = SceneNode::new(NodeKind::Grid);
+        root.set_property(Property::literal(PropertyKey::GridColumns,
+            PropertyValue::String("repeat(auto-fit, minmax(200px, 1fr))".into())));
+        root.children.push(SceneNode::new(NodeKind::Box));
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        assert_eq!(compute_layout(&view, Constraints::default()).err(),
+            Some(LayoutError::UnsupportedGridTracks));
+    }
+
+    #[test]
     fn layout_resolves_theme_tokens_before_measuring_padding() {
         let mut root = SceneNode::new(NodeKind::Col);
         root.set_property(Property {
