@@ -508,14 +508,35 @@ fn sibling_margin(children: &[LegacyNode], index: &StylesheetIndex, property: &s
     common
 }
 
-fn auto_center_required(children: &[LegacyNode], index: &StylesheetIndex) -> bool {
-    children.iter().any(|child| {
-        let mut report = ConversionReport::default();
-        let style = resolve_style(child, index, &mut report);
-        style.normal.get("margin-left").map(|d| d.value.trim()) == Some("auto") &&
-            style.normal.get("margin-right").map(|d| d.value.trim()) == Some("auto")
-    })
+fn horizontal_auto_mode(node: &LegacyNode, index: &StylesheetIndex) -> Option<&'static str> {
+    let mut report = ConversionReport::default();
+    let style = resolve_style(node, index, &mut report);
+    let left = style.normal.get("margin-left").map(|d| d.value.trim()) == Some("auto");
+    let right = style.normal.get("margin-right").map(|d| d.value.trim()) == Some("auto");
+    match (left, right) {
+        (true, true) => Some("center"),
+        (true, false) => Some("end"),
+        (false, true) => Some("start"),
+        (false, false) => None,
+    }
 }
+fn auto_center_required(children: &[LegacyNode], index: &StylesheetIndex) -> bool {
+    children.iter().any(|child| horizontal_auto_mode(child, index).is_some())
+}
+
+fn is_supported_equal_grid_tracks(value: &str) -> bool {
+    let value = value.trim();
+    if let Some(inner) = value.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
+        let mut parts = inner.splitn(2, ',');
+        let count = parts.next().unwrap_or("").trim().parse::<usize>().ok();
+        let track = parts.next().unwrap_or("").trim();
+        return count.is_some_and(|count| count > 0) &&
+            (track == "1fr" || track == "minmax(0px, 1fr)" || track == "minmax(0, 1fr)");
+    }
+    let tracks: Vec<&str> = value.split_whitespace().collect();
+    !tracks.is_empty() && tracks.iter().all(|track| *track == "1fr")
+}
+
 
 fn node_kind(node: &LegacyNode, style: &ResolvedStyle, ctx: &mut ConversionContext<'_>) -> NodeKind {
     let display = style.normal.get("display").map(|d| d.value.as_str()).unwrap_or("block");
@@ -1005,6 +1026,32 @@ fn convert_node(
     if style.normal.get("table-layout").map(|d| d.value.as_str()) == Some("auto") {
         ctx.issue(&selector, IssueSeverity::ForceDeopt, "table-layout:auto depends on the full table formatting algorithm");
     }
+    if let Some(columns) = style.normal.get("grid-template-columns") {
+        if !is_supported_equal_grid_tracks(&columns.value) {
+            ctx.issue(&columns.selector, IssueSeverity::ForceDeopt,
+                format!("grid-template-columns '{}' is outside the equal-fraction track subset", columns.value));
+        }
+    }
+    if let Some(rows) = style.normal.get("grid-template-rows") {
+        if !is_supported_equal_grid_tracks(&rows.value) {
+            ctx.issue(&rows.selector, IssueSeverity::ForceDeopt,
+                format!("grid-template-rows '{}' is outside the equal-fraction track subset", rows.value));
+        }
+    }
+    if let Some(shrink) = style.normal.get("flex-shrink").and_then(|d| parse_number(&d.value)) {
+        if (shrink - 1.0).abs() > f32::EPSILON {
+            ctx.issue(&selector, IssueSeverity::ForceDeopt,
+                "non-default flex-shrink requires the flex shrink algorithm");
+        }
+    }
+    for property in ["overflow", "overflow-x", "overflow-y"] {
+        if let Some(declaration) = style.normal.get(property) {
+            if !matches!(declaration.value.as_str(), "visible" | "hidden" | "clip") {
+                ctx.issue(&declaration.selector, IssueSeverity::ForceDeopt,
+                    format!("{property}: {} requires a scroll-container implementation", declaration.value));
+            }
+        }
+    }
     if ["table", "thead", "tbody", "tfoot", "tr", "td", "th"].iter()
         .any(|tag| legacy.tag.eq_ignore_ascii_case(tag)) ||
         style.normal.get("display").is_some_and(|d| d.value.starts_with("table")) {
@@ -1071,31 +1118,35 @@ fn convert_node(
         append_property(&mut node, PropertyKey::RowGap, PropertyValue::F32(gap), BindingMode::Literal);
         ctx.issue(&selector, IssueSeverity::Info, "uniform sibling margin was lowered to row-gap");
     }
-    for child in &legacy.children {
-        let child_auto_margin = auto_center_required(std::slice::from_ref(child), ctx.stylesheet_index);
-        let can_center_auto = child_auto_margin && (row_parent || col_parent);
+    for (child_index, child) in legacy.children.iter().enumerate() {
+        let auto_mode = horizontal_auto_mode(child, ctx.stylesheet_index);
+        let can_align_auto = auto_mode.is_some() && (row_parent || col_parent);
+        let leading_spacer = row_parent && matches!(auto_mode, Some("center" | "end"));
+        let trailing_spacer = row_parent && matches!(auto_mode, Some("center" | "start"));
 
-        // Flex row auto margins consume the free main-axis space. Two growing
-        // spacers preserve that behavior without keeping CSS margin semantics.
-        if row_parent && can_center_auto {
+        // An auto margin on the leading/trailing main axis becomes one grow
+        // spacer; two auto margins become a pair around the item.
+        if leading_spacer {
             let mut spacer = SceneNode::new(NodeKind::Spacer);
             append_property(&mut spacer, PropertyKey::Grow, PropertyValue::F32(1.0), BindingMode::Literal);
             node.children.push(spacer);
         }
 
+        let last_child = child_index + 1 == legacy.children.len();
         let mut child_node = convert_node(
-            child, ctx, depth + 1, right_gap.is_some(), bottom_gap.is_some(), can_center_auto,
+            child, ctx, depth + 1,
+            right_gap.is_some() && !last_child,
+            bottom_gap.is_some() && !last_child,
+            can_align_auto,
         )?;
-        // In a column container, auto horizontal margins align the item on
-        // the cross axis. The layout engine treats this as align-self.
-        if col_parent && can_center_auto &&
-            !child_node.props.iter().any(|property| property.key == PropertyKey::Align) {
+        if col_parent && can_align_auto && !child_node.props.iter().any(|property| property.key == PropertyKey::Align) {
+            let align = auto_mode.unwrap_or("center");
             append_property(&mut child_node, PropertyKey::Align,
-                PropertyValue::String("center".into()), BindingMode::Literal);
+                PropertyValue::String(align.into()), BindingMode::Literal);
         }
         node.children.push(child_node);
 
-        if row_parent && can_center_auto {
+        if trailing_spacer {
             let mut spacer = SceneNode::new(NodeKind::Spacer);
             append_property(&mut spacer, PropertyKey::Grow, PropertyValue::F32(1.0), BindingMode::Literal);
             node.children.push(spacer);
