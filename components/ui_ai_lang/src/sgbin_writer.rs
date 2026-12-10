@@ -356,8 +356,21 @@ mod tests {
         let mut root = SceneNode::new(NodeKind::Col);
         root.id = Some("root".into());
         root.set_property(Property::literal(PropertyKey::Gap, PropertyValue::F32(8.0)));
+        root.set_property(Property {
+            key: PropertyKey::Opacity,
+            value: PropertyValue::F32(1.0),
+            binding: BindingMode::Signal(0),
+        });
         root.children.push(SceneNode::new(NodeKind::Text).with_payload("alpha"));
-        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let mut document = ResolvedDocument::new(root);
+        document.signals.push(crate::Signal {
+            kind: crate::SignalKind::F32,
+            easing: crate::EasingFunction::Linear,
+            source_signal: 0,
+            params: [0.0; 3],
+            current_value: 0.75,
+        });
+        let bytes = write_sgbin(&document).expect("write");
         assert_eq!(&bytes[..4], b"SGB1");
         assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
         assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()) as usize, bytes.len());
@@ -365,5 +378,39 @@ mod tests {
         assert_eq!(view.nodes().len(), 2);
         assert_eq!(view.root().expect("root").children, vec![1]);
         assert_eq!(view.root().expect("root").payload, None);
+        let root_properties = view.properties_for(view.root().expect("root"));
+        assert!(root_properties.iter().any(|property|
+            property.key == PropertyKey::NodeId &&
+            property.value == crate::sgbin::PropertyValueView::StringRef("root")));
+        assert!(root_properties.iter().any(|property|
+            property.key == PropertyKey::Opacity &&
+            property.value == crate::sgbin::PropertyValueView::SignalRef(0)));
+        assert_eq!(view.signals()[0].current_value, 0.75);
+    }
+
+    #[test]
+    fn theme_token_refs_roundtrip_as_stringpool_descriptors() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        root.set_property(Property {
+            key: PropertyKey::Pad,
+            value: PropertyValue::TokenRef(0),
+            binding: BindingMode::Token,
+        });
+        let mut document = ResolvedDocument::new(root);
+        document.theme.push(crate::ThemeToken {
+            namespace: crate::ThemeNamespace::Space,
+            name: "space_card".into(),
+            value: PropertyValue::DimPair(4.0, 8.0),
+        });
+        let bytes = write_sgbin(&document).expect("write");
+        let view = crate::sgbin::SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let property = view.properties_for(view.root().expect("root")).iter()
+            .find(|property| property.key == PropertyKey::Pad).expect("pad");
+        let crate::sgbin::PropertyValueView::TokenRef(token_index) = property.value else {
+            panic!("expected token reference");
+        };
+        assert_eq!(view.resolve_theme_token(token_index),
+            Some(crate::sgbin::PropertyValueView::DimPair(4.0, 8.0)));
+        assert_eq!(view.theme_token_descriptors().count(), 1);
     }
 }
