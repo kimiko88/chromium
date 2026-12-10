@@ -46,11 +46,16 @@ pub struct CascadePriority {
     pub important: bool,
     pub origin: StyleOrigin,
     pub specificity: Specificity,
+    /// False for unlayered declarations; true for declarations inside @layer.
+    pub layered: bool,
     pub layer_order: i32,
     pub source_order: u64,
 }
 impl CascadePriority {
-    fn key(self) -> (bool, u8, u16, u16, u16, u16, i32, u64) {
+    fn key(self) -> (bool, u8, i64, u16, u16, u16, u16, u64) {
+        // CSS cascade order compares origin/importance, then cascade layer,
+        // then specificity and source order. Unlayered normal declarations
+        // outrank layered normal declarations; important layer order reverses.
         let origin_order = match (self.important, self.origin) {
             (false, StyleOrigin::UserAgent) => 0,
             (false, StyleOrigin::User) => 1,
@@ -59,14 +64,20 @@ impl CascadePriority {
             (true, StyleOrigin::User) => 1,
             (true, StyleOrigin::UserAgent) => 2,
         };
+        let layer_order = match (self.important, self.layered) {
+            (false, false) => i64::MAX,
+            (false, true) => i64::from(self.layer_order),
+            (true, false) => i64::MIN,
+            (true, true) => -i64::from(self.layer_order),
+        };
         (
             self.important,
             origin_order,
+            layer_order,
             self.specificity.inline,
             self.specificity.id,
             self.specificity.class_attr_pseudo,
             self.specificity.tag,
-            if self.important { self.layer_order.saturating_neg() } else { self.layer_order },
             self.source_order,
         )
     }
@@ -1311,7 +1322,7 @@ mod tests {
     use super::*;
 
     fn priority(important: bool, specificity: Specificity, order: u64) -> CascadePriority {
-        CascadePriority { important, origin: StyleOrigin::Author, specificity, layer_order: 0, source_order: order }
+        CascadePriority { important, origin: StyleOrigin::Author, specificity, layered: false, layer_order: 0, source_order: order }
     }
     fn declaration(property: &str, value: &str, selector: &str, priority: CascadePriority) -> MatchedDeclaration {
         MatchedDeclaration {
