@@ -262,6 +262,15 @@ impl<'a> SceneGraphView<'a> {
     }
     pub fn signals(&self) -> &[SignalView] { &self.signals }
     pub fn strings(&self) -> &[&'a str] { &self.strings }
+
+    /// Reserved StringPool records carrying the SGBIN v1 theme extension.
+    /// Each descriptor has the form: US + UIAI_THEME_V1|namespace|name_hex|tag|payload_hex.
+    pub fn theme_token_descriptors(&self) -> impl Iterator<Item = (u32, &'a str)> + '_ {
+        self.strings.iter().enumerate().filter_map(|(index, value)| {
+            value.starts_with("\u{1f}UIAI_THEME_V1|")
+                .then_some((index as u32, *value))
+        })
+    }
 }
 
 #[cfg(test)]
