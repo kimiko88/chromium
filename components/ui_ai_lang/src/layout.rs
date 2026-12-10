@@ -282,7 +282,7 @@ pub(crate) fn compute_layout_nodes(
         let total_grow = parent.children.iter()
             .map(|child| grow_weight(&nodes[*child])).sum::<f32>();
         if total_grow > 0.0 {
-            let main_extent = if row_parent {
+            let main_extent = (if row_parent {
                 number(parent, PropertyKey::Width).or_else(|| {
                     (constraints[index].max_w < 16_777_216.0).then_some(constraints[index].max_w)
                 })
@@ -293,7 +293,7 @@ pub(crate) fn compute_layout_nodes(
                 })
             } else {
                 None
-            }.ok_or(LayoutError::UnsupportedGrow)?;
+            }).ok_or(LayoutError::UnsupportedGrow)?;
 
             let (pad_before, pad_after) = if row_parent {
                 (pad_left, pad_right)
