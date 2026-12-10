@@ -20,6 +20,7 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/node.h"
+#include "third_party/blink/public/common/metrics/document_update_reason.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/ui_ai/bridge.rs.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
@@ -37,6 +38,7 @@ constexpr uint32_t kBdsHeaderBytes = 20;
 constexpr uint32_t kBdsComputedStyleOnly = 1u << 0;
 constexpr uint32_t kMaximumNodes = 1'000'000;
 constexpr size_t kMaximumStringBytes = 16u * 1024u * 1024u;
+constexpr size_t kMaximumSnapshotBytes = 128u * 1024u * 1024u;
 constexpr unsigned kMaximumDepth = 256;
 
 // CSS is resolved by Blink. These are names queried from the computed-style
@@ -89,7 +91,9 @@ struct SnapshotWriter {
 
   bool String(std::string_view value) {
     if (value.size() > kMaximumStringBytes ||
-        value.size() > std::numeric_limits<uint32_t>::max()) {
+        value.size() > std::numeric_limits<uint32_t>::max() ||
+        value.size() > kMaximumSnapshotBytes - 4u ||
+        bytes.size() > kMaximumSnapshotBytes - 4u - value.size()) {
       failed = true;
       return false;
     }
@@ -245,7 +249,8 @@ bool BuildSnapshot(Document& document, std::vector<uint8_t>* snapshot) {
 
   if (!AppendNode(*root, writer, 0) || writer.failed)
     return false;
-  if (writer.bytes.size() > std::numeric_limits<uint32_t>::max())
+  if (writer.bytes.size() > kMaximumSnapshotBytes ||
+      writer.bytes.size() > std::numeric_limits<uint32_t>::max())
     return false;
 
   const uint32_t total = static_cast<uint32_t>(writer.bytes.size());
