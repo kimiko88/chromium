@@ -162,6 +162,9 @@ pub enum EasingFunction { Linear = 0, Spring = 1, Tween = 2 }
 pub struct Signal {
     pub kind: SignalKind, pub easing: EasingFunction, pub source_signal: u32,
     pub params: [f32; 3], pub current_value: f32,
+    /// Present only for string signals. SGBIN v1 does not yet have a field
+    /// that can losslessly store this value.
+    pub string_value: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,9 +208,14 @@ impl ResolvedDocument {
                         return Err(DocumentError::InvalidThemeToken(*index)),
                     _ => {}
                 }
+                if prop.key == PropertyKey::NodeId {
+                    return Err(DocumentError::ReservedProperty(prop.key));
+                }
                 match prop.binding {
                     BindingMode::Signal(index) if index as usize >= self.signals.len() =>
                         return Err(DocumentError::InvalidSignalIndex(index)),
+                    BindingMode::Signal(_) if matches!(&prop.value, PropertyValue::TokenRef(_)) =>
+                        return Err(DocumentError::InvalidBinding(prop.key)),
                     BindingMode::Token if !matches!(&prop.value, PropertyValue::TokenRef(_)) =>
                         return Err(DocumentError::InvalidBinding(prop.key)),
                     BindingMode::Literal if matches!(&prop.value, PropertyValue::TokenRef(_)) =>
@@ -217,9 +225,32 @@ impl ResolvedDocument {
             }
             stack.extend(node.children.iter());
         }
+        for token in &self.theme {
+            if token.name.trim().is_empty() {
+                return Err(DocumentError::InvalidThemeName);
+            }
+            match &token.value {
+                PropertyValue::F32(value) if !value.is_finite() =>
+                    return Err(DocumentError::NonFiniteThemeValue),
+                PropertyValue::DimPair(a, b) if !a.is_finite() || !b.is_finite() =>
+                    return Err(DocumentError::NonFiniteThemeValue),
+                PropertyValue::TokenRef(_) =>
+                    return Err(DocumentError::NestedThemeToken),
+                _ => {}
+            }
+        }
+        let mut theme_names = BTreeSet::new();
+        for token in &self.theme {
+            if !theme_names.insert((token.namespace.source_name(), token.name.as_str())) {
+                return Err(DocumentError::DuplicateThemeName(token.name.clone()));
+            }
+        }
         for signal in &self.signals {
             if !signal.current_value.is_finite() || signal.params.iter().any(|v| !v.is_finite()) {
                 return Err(DocumentError::NonFiniteSignal);
+            }
+            if (signal.kind == SignalKind::String) != signal.string_value.is_some() {
+                return Err(DocumentError::InvalidSignalValue);
             }
         }
         Ok(())
@@ -240,7 +271,7 @@ impl ResolvedDocument {
             let initial = match signal.kind {
                 SignalKind::Bool => if signal.current_value != 0.0 { "true".to_owned() } else { "false".to_owned() },
                 SignalKind::F32 => signal.current_value.to_string(),
-                SignalKind::String => format!("\"string-signal-{index}\""),
+                SignalKind::String => format!("\"{}\"", escape_string(signal.string_value.as_deref().unwrap_or_default())),
             };
             let _ = writeln!(out, "state signal_{index}: {kind} = {initial}");
         }
@@ -302,7 +333,9 @@ pub(crate) fn escape_string(value: &str) -> String {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DocumentError {
     DuplicateOrEmptyId(String), TooManyProperties(usize), NonFiniteProperty(PropertyKey),
-    InvalidSignalIndex(u32), NonFiniteSignal,
+    InvalidSignalIndex(u32), InvalidSignalValue, NonFiniteSignal,
+    InvalidThemeName, DuplicateThemeName(String), NonFiniteThemeValue, NestedThemeToken,
+    ReservedProperty(PropertyKey),
 }
 
 #[cfg(test)]
