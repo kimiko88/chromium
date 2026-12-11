@@ -92,7 +92,10 @@ fn login_article_snapshot() -> BlinkPageSnapshot {
         .attr("name", "remember")
         .attr("type", "checkbox")
         .attr("checked", "");
-    form.children.extend([username, password, remember]);
+    let mut submit = measured_element("button", 140.0, 40.0)
+        .attr("data-action", "login");
+    submit.children.push(measured_text("Accedi", 56.0));
+    form.children.extend([username, password, remember, submit]);
     body.children.push(form);
 
     BlinkPageSnapshot {
@@ -188,6 +191,9 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     assert!(ax.nodes.iter().all(|node| node.child_ids.iter().all(|child| ids.contains(child))));
     let image = ax.nodes.iter().find(|node| node.role.as_str() == "image").expect("image role");
     assert_eq!(image.name, "Architecture diagram");
+    let button = ax.nodes.iter().find(|node| node.role.as_str() == "button")
+        .expect("button role");
+    assert_eq!(button.name, "Accedi");
     let checkbox = ax.nodes.iter().find(|node| node.role.as_str() == "checkBox")
         .expect("checkbox role");
     assert!(checkbox.checked, "checked state must come from the SignalTable");
