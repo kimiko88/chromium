@@ -1,0 +1,573 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#![forbid(unsafe_code)]
+
+//! Flat, reusable paint stream shared by the GPU and PDF backends.
+//! Per-op data is inline. Variable-size text/path/image payloads live in one
+//! byte arena addressed by offsets; clearing a stream retains both capacities.
+
+use crate::layout::{LayoutBox, LayoutResult};
+use crate::sgbin::{PropertyValueView, SceneGraphView};
+use crate::{NodeKind, PropertyKey};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum PaintOpCode {
+    DrawRect = 1,
+    DrawRoundedRect = 2,
+    DrawLinearGradient = 3,
+    DrawDropShadow = 4,
+    DrawPath = 5,
+    DrawTextRun = 6,
+    DrawImage = 7,
+    PushLayer = 8,
+    PopLayer = 9,
+    PushTransform = 10,
+    PopTransform = 11,
+    PushClip = 12,
+    PopClip = 13,
+    BackdropBlur = 14,
+}
+
+/// Stable C ABI. The record is 100 bytes on supported Chromium targets:
+/// u16/u16/u32 + four f32 bounds + sixteen f32 values + u32 color + u32/u32
+/// payload range. No Rust enum or pointer crosses the ABI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct PaintOp {
+    pub opcode: u16,
+    pub flags: u16,
+    pub resource_id: u32,
+    pub bounds: [f32; 4],
+    pub values: [f32; 16],
+    pub color: u32,
+    pub data_offset: u32,
+    pub data_len: u32,
+}
+
+impl PaintOp {
+    fn new(code: PaintOpCode) -> Self {
+        Self {
+            opcode: code as u16,
+            flags: 0,
+            resource_id: 0,
+            bounds: [0.0; 4],
+            values: [0.0; 16],
+            color: 0,
+            data_offset: 0,
+            data_len: 0,
+        }
+    }
+
+    pub fn code(&self) -> Option<PaintOpCode> {
+        Some(match self.opcode {
+            1 => PaintOpCode::DrawRect,
+            2 => PaintOpCode::DrawRoundedRect,
+            3 => PaintOpCode::DrawLinearGradient,
+            4 => PaintOpCode::DrawDropShadow,
+            5 => PaintOpCode::DrawPath,
+            6 => PaintOpCode::DrawTextRun,
+            7 => PaintOpCode::DrawImage,
+            8 => PaintOpCode::PushLayer,
+            9 => PaintOpCode::PopLayer,
+            10 => PaintOpCode::PushTransform,
+            11 => PaintOpCode::PopTransform,
+            12 => PaintOpCode::PushClip,
+            13 => PaintOpCode::PopClip,
+            14 => PaintOpCode::BackdropBlur,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PaintStream {
+    pub ops: Vec<PaintOp>,
+    pub data: Vec<u8>,
+}
+
+impl PaintStream {
+    pub fn with_capacity(op_capacity: usize, data_capacity: usize) -> Self {
+        Self {
+            ops: Vec::with_capacity(op_capacity),
+            data: Vec::with_capacity(data_capacity),
+        }
+    }
+
+    /// Retains allocations for reuse on the next animation frame.
+    pub fn clear(&mut self) {
+        self.ops.clear();
+        self.data.clear();
+    }
+
+    pub fn operation_bytes(&self) -> &[PaintOp] { &self.ops }
+    pub fn data_bytes(&self) -> &[u8] { &self.data }
+
+    fn push(&mut self, op: PaintOp) { self.ops.push(op); }
+
+    fn append_data(&mut self, bytes: &[u8]) -> Result<(u32, u32), PaintError> {
+        let offset = u32::try_from(self.data.len()).map_err(|_| PaintError::StreamTooLarge)?;
+        let len = u32::try_from(bytes.len()).map_err(|_| PaintError::StreamTooLarge)?;
+        self.data.extend_from_slice(bytes);
+        Ok((offset, len))
+    }
+
+    /// Explicit gradient primitive for native UI-AI gradients and renderer
+    /// adapters which resolve CSS gradient stops before emitting.
+    pub fn draw_linear_gradient(
+        &mut self,
+        bounds: [f32; 4],
+        start: [f32; 2],
+        end: [f32; 2],
+        start_color: u32,
+        end_color: u32,
+    ) -> Result<(), PaintError> {
+        validate_finite(&bounds)?;
+        validate_finite(&start)?;
+        validate_finite(&end)?;
+        let mut op = PaintOp::new(PaintOpCode::DrawLinearGradient);
+        op.bounds = bounds;
+        op.values[0] = start[0];
+        op.values[1] = start[1];
+        op.values[2] = end[0];
+        op.values[3] = end[1];
+        op.color = start_color;
+        op.values[4] = f32::from_bits(end_color);
+        self.push(op);
+        Ok(())
+    }
+
+    pub fn draw_drop_shadow(
+        &mut self,
+        bounds: [f32; 4],
+        color: u32,
+        offset: [f32; 2],
+        blur_radius: f32,
+        spread: f32,
+    ) -> Result<(), PaintError> {
+        validate_finite(&bounds)?;
+        validate_finite(&offset)?;
+        validate_finite(&[blur_radius, spread])?;
+        if blur_radius < 0.0 { return Err(PaintError::InvalidGeometry); }
+        let mut op = PaintOp::new(PaintOpCode::DrawDropShadow);
+        op.bounds = bounds;
+        op.color = color;
+        op.values[0] = offset[0];
+        op.values[1] = offset[1];
+        op.values[2] = blur_radius;
+        op.values[3] = spread;
+        self.push(op);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PaintError {
+    LayoutNodeCountMismatch,
+    InvalidGeometry,
+    InvalidTree,
+    StreamTooLarge,
+    UnbalancedStack,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct AbsoluteBox {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ExitState {
+    layer: bool,
+    transform: bool,
+    clip: bool,
+}
+
+enum Work {
+    Enter(usize),
+    Exit(ExitState),
+}
+
+fn validate_finite(values: &[f32]) -> Result<(), PaintError> {
+    if values.iter().all(|value| value.is_finite()) {
+        Ok(())
+    } else {
+        Err(PaintError::InvalidGeometry)
+    }
+}
+
+fn property<'a>(
+    view: &SceneGraphView<'a>,
+    node_index: usize,
+    key: PropertyKey,
+) -> Option<PropertyValueView<'a>> {
+    let node = view.node(node_index)?;
+    let prop = view.properties_for(node).iter().rev().find(|prop| prop.key == key)?;
+    let mut value = prop.value.clone();
+    for _ in 0..8 {
+        match value {
+            PropertyValueView::TokenRef(index) => value = view.resolve_theme_token(index)?,
+            PropertyValueView::SignalRef(index) => {
+                let signal = view.signals().get(index as usize)?;
+                value = match signal.kind {
+                    1 => PropertyValueView::F32(signal.current_value),
+                    2 => PropertyValueView::F32(signal.current_value),
+                    _ => return None,
+                };
+            }
+            PropertyValueView::Conditional { signal, value: inner } => {
+                let signal = view.signals().get(signal as usize)?;
+                if signal.current_value == 0.0 { return None; }
+                value = *inner;
+            }
+            _ => return Some(value),
+        }
+    }
+    None
+}
+
+fn number(view: &SceneGraphView<'_>, index: usize, key: PropertyKey) -> Option<f32> {
+    match property(view, index, key)? {
+        PropertyValueView::F32(value) => Some(value),
+        _ => None,
+    }
+}
+fn color(view: &SceneGraphView<'_>, index: usize, key: PropertyKey) -> Option<u32> {
+    match property(view, index, key)? {
+        PropertyValueView::Rgba(value) => Some(value),
+        _ => None,
+    }
+}
+fn string<'a>(view: &'a SceneGraphView<'a>, index: usize, key: PropertyKey) -> Option<&'a str> {
+    match property(view, index, key)? {
+        PropertyValueView::StringRef(value) => Some(value),
+        _ => None,
+    }
+}
+
+fn absolute_boxes(
+    view: &SceneGraphView<'_>,
+    layout: &LayoutResult,
+) -> Result<Vec<AbsoluteBox>, PaintError> {
+    if layout.boxes.len() != view.nodes().len() {
+        return Err(PaintError::LayoutNodeCountMismatch);
+    }
+    let count = view.nodes().len();
+    let mut result = vec![AbsoluteBox::default(); count];
+    let mut parent = vec![None; count];
+    for (index, node) in view.nodes().iter().enumerate() {
+        for child in &node.children {
+            if *child >= count || *child <= index || parent[*child].is_some() {
+                return Err(PaintError::InvalidTree);
+            }
+            parent[*child] = Some(index);
+        }
+    }
+    for index in 0..count {
+        let local = layout.boxes[index];
+        let (parent_x, parent_y) = parent[index]
+            .map(|parent_index| (result[parent_index].x, result[parent_index].y))
+            .unwrap_or((0.0, 0.0));
+        result[index] = AbsoluteBox {
+            x: parent_x + local.x,
+            y: parent_y + local.y,
+            width: local.width,
+            height: local.height,
+        };
+        validate_finite(&[
+            result[index].x, result[index].y,
+            result[index].width, result[index].height,
+        ])?;
+    }
+    Ok(result)
+}
+
+fn emit_payload(
+    stream: &mut PaintStream,
+    code: PaintOpCode,
+    bounds: AbsoluteBox,
+    color: u32,
+    payload: &str,
+    font_size: f32,
+    font_weight: f32,
+) -> Result<(), PaintError> {
+    let (offset, len) = stream.append_data(payload.as_bytes())?;
+    let mut op = PaintOp::new(code);
+    op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
+    op.color = color;
+    op.data_offset = offset;
+    op.data_len = len;
+    op.values[0] = font_size;
+    op.values[1] = font_weight;
+    stream.push(op);
+    Ok(())
+}
+
+fn identity_matrix() -> [f32; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn emit_transform(
+    stream: &mut PaintStream,
+    view: &SceneGraphView<'_>,
+    index: usize,
+) -> Result<bool, PaintError> {
+    let tx = number(view, index, PropertyKey::TranslateX).unwrap_or(0.0);
+    let ty = number(view, index, PropertyKey::TranslateY).unwrap_or(0.0);
+    let rotation = number(view, index, PropertyKey::Rotate).unwrap_or(0.0).to_radians();
+    let scale = number(view, index, PropertyKey::Scale).unwrap_or(1.0);
+    validate_finite(&[tx, ty, rotation, scale])?;
+    if tx == 0.0 && ty == 0.0 && rotation == 0.0 && scale == 1.0 {
+        return Ok(false);
+    }
+    let cosine = rotation.cos() * scale;
+    let sine = rotation.sin() * scale;
+    let mut matrix = identity_matrix();
+    matrix[0] = cosine;
+    matrix[1] = sine;
+    matrix[4] = -sine;
+    matrix[5] = cosine;
+    matrix[12] = tx;
+    matrix[13] = ty;
+    let mut op = PaintOp::new(PaintOpCode::PushTransform);
+    op.values = matrix;
+    stream.push(op);
+    Ok(true)
+}
+
+fn emit_draw_ops(
+    stream: &mut PaintStream,
+    view: &SceneGraphView<'_>,
+    index: usize,
+    bounds: AbsoluteBox,
+) -> Result<(), PaintError> {
+    let background = color(view, index, PropertyKey::Background);
+    let foreground = color(view, index, PropertyKey::Color).unwrap_or(0xff000000);
+    let radius = number(view, index, PropertyKey::Radius).unwrap_or(0.0).max(0.0);
+    if let Some(background) = background {
+        let mut op = PaintOp::new(if radius > 0.0 {
+            PaintOpCode::DrawRoundedRect
+        } else {
+            PaintOpCode::DrawRect
+        });
+        op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
+        op.color = background;
+        op.values[0] = radius;
+        stream.push(op);
+    }
+
+    let node = view.node(index).ok_or(PaintError::InvalidTree)?;
+    match node.kind {
+        NodeKind::Text | NodeKind::Rich | NodeKind::Prose | NodeKind::Button | NodeKind::Link => {
+            if let Some(text) = node.payload {
+                emit_payload(
+                    stream, PaintOpCode::DrawTextRun, bounds, foreground, text,
+                    number(view, index, PropertyKey::FontSize).unwrap_or(16.0),
+                    number(view, index, PropertyKey::FontWeight).unwrap_or(400.0),
+                )?;
+            }
+        }
+        NodeKind::Image => {
+            if let Some(source) = node.payload {
+                emit_payload(stream, PaintOpCode::DrawImage, bounds, 0, source, 0.0, 0.0)?;
+            }
+        }
+        NodeKind::Path => {
+            let path_data = node.payload.or_else(|| string(view, index, PropertyKey::PathData));
+            if let Some(path_data) = path_data {
+                emit_payload(stream, PaintOpCode::DrawPath, bounds, foreground, path_data, 0.0, 0.0)?;
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(shadow) = string(view, index, PropertyKey::Shadow) {
+        let (offset, len) = stream.append_data(shadow.as_bytes())?;
+        let mut op = PaintOp::new(PaintOpCode::DrawDropShadow);
+        op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
+        op.color = 0x66000000;
+        op.data_offset = offset;
+        op.data_len = len;
+        op.values[2] = 8.0;
+        stream.push(op);
+    }
+    if let Some(radius) = number(view, index, PropertyKey::BackdropBlur) {
+        if radius > 0.0 {
+            let mut op = PaintOp::new(PaintOpCode::BackdropBlur);
+            op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
+            op.values[0] = radius;
+            stream.push(op);
+        }
+    }
+    Ok(())
+}
+
+fn emit_scene(
+    view: &SceneGraphView<'_>,
+    layout: &LayoutResult,
+    stream: &mut PaintStream,
+) -> Result<(), PaintError> {
+    stream.clear();
+    let boxes = absolute_boxes(view, layout)?;
+    let mut work = vec![Work::Enter(0)];
+    let mut depth = 0usize;
+
+    while let Some(item) = work.pop() {
+        match item {
+            Work::Enter(index) => {
+                let node = view.node(index).ok_or(PaintError::InvalidTree)?;
+                let bounds = boxes[index];
+
+                let opacity = number(view, index, PropertyKey::Opacity).unwrap_or(1.0);
+                let z = number(view, index, PropertyKey::Z).unwrap_or(0.0);
+                validate_finite(&[opacity, z])?;
+                let layer = node.kind == NodeKind::Layer || opacity < 1.0 || z != 0.0;
+                if layer {
+                    let mut op = PaintOp::new(PaintOpCode::PushLayer);
+                    op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
+                    op.values[0] = z;
+                    op.values[1] = opacity.clamp(0.0, 1.0);
+                    stream.push(op);
+                    depth += 1;
+                }
+
+                let transform = node.kind == NodeKind::Transform ||
+                    emit_transform(stream, view, index)?;
+                if transform { depth += 1; }
+
+                let clip = node.kind == NodeKind::Clip;
+                if clip {
+                    let mut op = PaintOp::new(PaintOpCode::PushClip);
+                    op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
+                    op.values[0] = number(view, index, PropertyKey::Radius).unwrap_or(0.0);
+                    stream.push(op);
+                    depth += 1;
+                }
+
+                emit_draw_ops(stream, view, index, bounds)?;
+                work.push(Work::Exit(ExitState { layer, transform, clip }));
+                for child in node.children.iter().rev() {
+                    work.push(Work::Enter(*child));
+                }
+            }
+            Work::Exit(exit) => {
+                if exit.clip {
+                    stream.push(PaintOp::new(PaintOpCode::PopClip));
+                    depth -= 1;
+                }
+                if exit.transform {
+                    stream.push(PaintOp::new(PaintOpCode::PopTransform));
+                    depth -= 1;
+                }
+                if exit.layer {
+                    stream.push(PaintOp::new(PaintOpCode::PopLayer));
+                    depth -= 1;
+                }
+            }
+        }
+    }
+    if depth != 0 { return Err(PaintError::UnbalancedStack); }
+    Ok(())
+}
+
+pub fn emit_paint_ops(
+    view: &SceneGraphView<'_>,
+    layout: &LayoutResult,
+    reusable_stream: &mut PaintStream,
+) -> Result<(), PaintError> {
+    emit_scene(view, layout, reusable_stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{compute_layout, Constraints};
+    use crate::sgbin_writer::write_sgbin;
+    use crate::{Property, PropertyValue, ResolvedDocument, SceneNode};
+
+    fn sample_scene() -> Vec<u8> {
+        let mut root = SceneNode::new(NodeKind::Layer);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(120.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(80.0)));
+        root.set_property(Property::literal(PropertyKey::Opacity, PropertyValue::F32(0.75)));
+        let mut card = SceneNode::new(NodeKind::Box);
+        card.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+        card.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(60.0)));
+        card.set_property(Property::literal(PropertyKey::Background, PropertyValue::Rgba(0xff336699)));
+        card.set_property(Property::literal(PropertyKey::Radius, PropertyValue::F32(8.0)));
+        let mut text = SceneNode::new(NodeKind::Text).with_payload("UI-AI");
+        text.set_property(Property::literal(PropertyKey::FontSize, PropertyValue::F32(14.0)));
+        text.children.clear();
+        card.children.push(text);
+        root.children.push(card);
+        write_sgbin(&ResolvedDocument::new(root)).expect("write")
+    }
+
+    #[test]
+    fn paint_ops_are_deterministic_and_push_pop_balanced() {
+        let bytes = sample_scene();
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let layout = compute_layout(&view, Constraints::default()).expect("layout");
+        let mut first = PaintStream::with_capacity(64, 128);
+        let mut second = PaintStream::with_capacity(64, 128);
+        emit_paint_ops(&view, &layout, &mut first).expect("emit");
+        emit_paint_ops(&view, &layout, &mut second).expect("emit again");
+        assert_eq!(first, second);
+
+        let mut layers = 0i32;
+        let mut transforms = 0i32;
+        let mut clips = 0i32;
+        for op in &first.ops {
+            match op.code().expect("valid opcode") {
+                PaintOpCode::PushLayer => layers += 1,
+                PaintOpCode::PopLayer => layers -= 1,
+                PaintOpCode::PushTransform => transforms += 1,
+                PaintOpCode::PopTransform => transforms -= 1,
+                PaintOpCode::PushClip => clips += 1,
+                PaintOpCode::PopClip => clips -= 1,
+                _ => {}
+            }
+            assert!(layers >= 0 && transforms >= 0 && clips >= 0);
+        }
+        assert_eq!((layers, transforms, clips), (0, 0, 0));
+        assert!(first.ops.iter().any(|op| op.code() == Some(PaintOpCode::DrawRoundedRect)
+            && op.color == 0xff336699));
+        assert!(first.ops.iter().any(|op| op.code() == Some(PaintOpCode::DrawTextRun)));
+    }
+
+    #[test]
+    fn paint_stream_reuses_allocations_after_clear() {
+        let mut stream = PaintStream::with_capacity(8, 64);
+        stream.draw_drop_shadow([0.0, 0.0, 20.0, 20.0], 0xff000000, [1.0, 2.0], 4.0, 0.0)
+            .expect("shadow");
+        let ops_ptr = stream.ops.as_ptr();
+        let data_ptr = stream.data.as_ptr();
+        stream.clear();
+        stream.draw_linear_gradient([0.0, 0.0, 10.0, 10.0], [0.0, 0.0], [10.0, 10.0],
+            0xff000000, 0xffffffff).expect("gradient");
+        assert_eq!(stream.ops.as_ptr(), ops_ptr);
+        assert_eq!(stream.data.as_ptr(), data_ptr);
+    }
+
+    #[test]
+    fn payload_offsets_are_inside_the_shared_data_arena() {
+        let bytes = sample_scene();
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let layout = compute_layout(&view, Constraints::default()).expect("layout");
+        let mut stream = PaintStream::default();
+        emit_paint_ops(&view, &layout, &mut stream).expect("emit");
+        for op in stream.ops.iter().filter(|op| op.data_len > 0) {
+            let end = (op.data_offset as usize) + (op.data_len as usize);
+            assert!(end <= stream.data.len());
+        }
+    }
+}
