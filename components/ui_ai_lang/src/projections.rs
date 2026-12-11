@@ -446,6 +446,65 @@ impl ProjectionSnapshot {
         &self.flat_text
     }
 
+    /// JSON projection consumed by the browser's Find-in-page adapter. Match
+    /// offsets always refer to the original contiguous UTF-8 full_text.
+    pub fn find_matches_json(&self, query: &str, case_sensitive: bool) -> String {
+        let matches = self.flat_text.find_matches(query, case_sensitive)
+            .iter()
+            .map(|matched| {
+                let node_ids = matched.node_idxs.iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let rects = matched.highlight_rects.iter().map(|highlight| {
+                    let rect = highlight.rect;
+                    format!(
+                        "{{\"nodeIdx\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}",
+                        highlight.node_idx,
+                        format_number(rect.x),
+                        format_number(rect.y),
+                        format_number(rect.width),
+                        format_number(rect.height)
+                    )
+                }).collect::<Vec<_>>().join(",");
+                format!(
+                    "{{\"byteStart\":{},\"byteEnd\":{},\"nodeIndices\":[{}],\"highlightRects\":[{}]}}",
+                    matched.byte_start,
+                    matched.byte_end,
+                    node_ids,
+                    rects
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{{\"matches\":[{matches}]}}")
+    }
+
+    /// Copy the native text range identified by page-space endpoints.
+    pub fn copy_selected_text_at(
+        &self,
+        start_xy: (f32, f32),
+        end_xy: (f32, f32),
+    ) -> Option<String> {
+        let selection = self.flat_text.select_range(start_xy, end_xy)?;
+        Some(self.flat_text.copy_selected_text(&selection))
+    }
+
+    /// Text units exported to Chromium Translate. Node IDs are stable for the
+    /// committed scene generation and are never inferred from DOM pointers.
+    pub fn extract_translatable_units_json(&self) -> String {
+        let units = self.flat_text.extract_translatable_units()
+            .iter()
+            .map(|unit| format!(
+                "{{\"nodeIdx\":{},\"text\":\"{}\"}}",
+                unit.node_idx,
+                json_escape(&unit.text)
+            ))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("[{units}]")
+    }
+
     /// Returns the absolute page-space rectangle associated with a CDP node id.
     pub fn absolute_bounds_for_node(&self, node_idx: u32) -> Option<ProjectionRect> {
         self.nodes.get(node_idx as usize).map(|node| node.absolute_bounds)
