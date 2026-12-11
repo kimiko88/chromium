@@ -620,8 +620,9 @@ impl RuntimeState {
         let mut changed_nodes = BTreeSet::new();
         let mut next_dirty = DirtyFlag::Clean;
 
-        while let Some(mutation) = self.pending.pop_front() {
-            match mutation {
+        let apply_result = (|| -> Result<(), RuntimeError> {
+            while let Some(mutation) = self.pending.pop_front() {
+                match mutation {
                 Mutation::SetSignal { index, value } => {
                     let slot = self.signals.get_mut(index as usize)
                         .ok_or(RuntimeError::InvalidSignalIndex(index))?;
@@ -699,7 +700,16 @@ impl RuntimeState {
                         next_dirty.merge(self.signal_dirty[binding.signal_index as usize]);
                     }
                 }
+                }
             }
+            Ok(())
+        })();
+
+        if let Err(error) = apply_result {
+            self.pending = pending_before;
+            self.signals = signals_before;
+            self.dynamic_patches = patches_before;
+            return Err(error);
         }
 
         if next_dirty.requires_layout() {
