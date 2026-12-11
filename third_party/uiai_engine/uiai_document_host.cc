@@ -69,7 +69,12 @@ DocumentMode UiAiDocumentHost::DecideNavigationWithSnapshot(
   const DocumentMode selected = DecideNavigation(
       document_token, mime, origin, pathname, enable_uiai_engine,
       force_deopt_count, now_ms);
-  if (selected == DocumentMode::kSgbinFastPath && !partition_key.empty()) {
+  // Hydrated snapshots are SPA HTML App Shells, not replacements for
+  // an explicitly supplied native SGBIN/source document at the same path.
+  const bool is_html_document =
+      mime == "text/html" || mime.starts_with("text/html;");
+  if (selected == DocumentMode::kSgbinFastPath && is_html_document &&
+      !partition_key.empty()) {
     const bool mapped = MapPostHydrationSnapshot(partition_key, pathname);
     if (snapshot_mapped)
       *snapshot_mapped = mapped;
