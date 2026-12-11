@@ -217,10 +217,23 @@ fn validate_finite(values: &[f32]) -> Result<(), PaintError> {
     }
 }
 
-fn property<'a>(
+fn signal_value(
+    view: &SceneGraphView<'_>,
+    index: u32,
+    signal_overrides: &[(u32, f32)],
+) -> Option<f32> {
+    let signal = view.signals().get(index as usize)?;
+    Some(signal_overrides.iter().rev()
+        .find(|(candidate, _)| *candidate == index)
+        .map(|(_, value)| *value)
+        .unwrap_or(signal.current_value))
+}
+
+fn property_with_signals<'a>(
     view: &SceneGraphView<'a>,
     node_index: usize,
     key: PropertyKey,
+    signal_overrides: &[(u32, f32)],
 ) -> Option<PropertyValueView<'a>> {
     let node = view.node(node_index)?;
     let prop = view.properties_for(node).iter().rev().find(|prop| prop.key == key)?;
@@ -231,14 +244,16 @@ fn property<'a>(
             PropertyValueView::SignalRef(index) => {
                 let signal = view.signals().get(index as usize)?;
                 value = match signal.kind {
-                    1 => PropertyValueView::F32(signal.current_value),
-                    2 => PropertyValueView::F32(signal.current_value),
+                    1 | 2 => PropertyValueView::F32(
+                        signal_value(view, index, signal_overrides)?,
+                    ),
                     _ => return None,
                 };
             }
             PropertyValueView::Conditional { signal, value: inner } => {
-                let signal = view.signals().get(signal as usize)?;
-                if signal.current_value == 0.0 { return None; }
+                if signal_value(view, signal, signal_overrides)? == 0.0 {
+                    return None;
+                }
                 value = *inner;
             }
             _ => return Some(value),
@@ -247,23 +262,55 @@ fn property<'a>(
     None
 }
 
-fn number(view: &SceneGraphView<'_>, index: usize, key: PropertyKey) -> Option<f32> {
-    match property(view, index, key)? {
+fn property<'a>(
+    view: &SceneGraphView<'a>,
+    node_index: usize,
+    key: PropertyKey,
+) -> Option<PropertyValueView<'a>> {
+    property_with_signals(view, node_index, key, &[])
+}
+
+fn number_with_signals(
+    view: &SceneGraphView<'_>,
+    index: usize,
+    key: PropertyKey,
+    signal_overrides: &[(u32, f32)],
+) -> Option<f32> {
+    match property_with_signals(view, index, key, signal_overrides)? {
         PropertyValueView::F32(value) => Some(value),
         _ => None,
     }
 }
-fn color(view: &SceneGraphView<'_>, index: usize, key: PropertyKey) -> Option<u32> {
-    match property(view, index, key)? {
+fn number(view: &SceneGraphView<'_>, index: usize, key: PropertyKey) -> Option<f32> {
+    number_with_signals(view, index, key, &[])
+}
+fn color_with_signals(
+    view: &SceneGraphView<'_>,
+    index: usize,
+    key: PropertyKey,
+    signal_overrides: &[(u32, f32)],
+) -> Option<u32> {
+    match property_with_signals(view, index, key, signal_overrides)? {
         PropertyValueView::Rgba(value) => Some(value),
         _ => None,
     }
 }
-fn string<'data>(view: &SceneGraphView<'data>, index: usize, key: PropertyKey) -> Option<&'data str> {
-    match property(view, index, key)? {
+fn color(view: &SceneGraphView<'_>, index: usize, key: PropertyKey) -> Option<u32> {
+    color_with_signals(view, index, key, &[])
+}
+fn string_with_signals<'data>(
+    view: &SceneGraphView<'data>,
+    index: usize,
+    key: PropertyKey,
+    signal_overrides: &[(u32, f32)],
+) -> Option<&'data str> {
+    match property_with_signals(view, index, key, signal_overrides)? {
         PropertyValueView::StringRef(value) => Some(value),
         _ => None,
     }
+}
+fn string<'data>(view: &SceneGraphView<'data>, index: usize, key: PropertyKey) -> Option<&'data str> {
+    string_with_signals(view, index, key, &[])
 }
 
 fn absolute_boxes(
@@ -339,11 +386,12 @@ fn emit_transform(
     stream: &mut PaintStream,
     view: &SceneGraphView<'_>,
     index: usize,
+    signal_overrides: &[(u32, f32)],
 ) -> Result<bool, PaintError> {
-    let tx = number(view, index, PropertyKey::TranslateX).unwrap_or(0.0);
-    let ty = number(view, index, PropertyKey::TranslateY).unwrap_or(0.0);
-    let rotation = number(view, index, PropertyKey::Rotate).unwrap_or(0.0).to_radians();
-    let scale = number(view, index, PropertyKey::Scale).unwrap_or(1.0);
+    let tx = number_with_signals(view, index, PropertyKey::TranslateX, signal_overrides).unwrap_or(0.0);
+    let ty = number_with_signals(view, index, PropertyKey::TranslateY, signal_overrides).unwrap_or(0.0);
+    let rotation = number_with_signals(view, index, PropertyKey::Rotate, signal_overrides).unwrap_or(0.0).to_radians();
+    let scale = number_with_signals(view, index, PropertyKey::Scale, signal_overrides).unwrap_or(1.0);
     validate_finite(&[tx, ty, rotation, scale])?;
     if tx == 0.0 && ty == 0.0 && rotation == 0.0 && scale == 1.0 {
         return Ok(false);
@@ -369,10 +417,11 @@ fn emit_draw_ops(
     view: &SceneGraphView<'_>,
     index: usize,
     bounds: AbsoluteBox,
+    signal_overrides: &[(u32, f32)],
 ) -> Result<(), PaintError> {
-    let background = color(view, index, PropertyKey::Background);
-    let foreground = color(view, index, PropertyKey::Color).unwrap_or(0xff000000);
-    let radius = number(view, index, PropertyKey::Radius).unwrap_or(0.0).max(0.0);
+    let background = color_with_signals(view, index, PropertyKey::Background, signal_overrides);
+    let foreground = color_with_signals(view, index, PropertyKey::Color, signal_overrides).unwrap_or(0xff000000);
+    let radius = number_with_signals(view, index, PropertyKey::Radius, signal_overrides).unwrap_or(0.0).max(0.0);
     if let Some(background) = background {
         let mut op = PaintOp::new(if radius > 0.0 {
             PaintOpCode::DrawRoundedRect
@@ -392,8 +441,8 @@ fn emit_draw_ops(
             if let Some(text) = node.payload {
                 emit_payload(
                     stream, PaintOpCode::DrawTextRun, index, bounds, foreground, text,
-                    number(view, index, PropertyKey::FontSize).unwrap_or(16.0),
-                    number(view, index, PropertyKey::FontWeight).unwrap_or(400.0),
+                    number_with_signals(view, index, PropertyKey::FontSize, signal_overrides).unwrap_or(16.0),
+                    number_with_signals(view, index, PropertyKey::FontWeight, signal_overrides).unwrap_or(400.0),
                 )?;
             }
         }
@@ -411,7 +460,7 @@ fn emit_draw_ops(
         _ => {}
     }
 
-    if let Some(shadow) = string(view, index, PropertyKey::Shadow) {
+    if let Some(shadow) = string_with_signals(view, index, PropertyKey::Shadow, signal_overrides) {
         let (offset, len) = stream.append_data(shadow.as_bytes())?;
         let mut op = PaintOp::new(PaintOpCode::DrawDropShadow);
         op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
@@ -422,7 +471,7 @@ fn emit_draw_ops(
         op.values[2] = 8.0;
         stream.push(op);
     }
-    if let Some(radius) = number(view, index, PropertyKey::BackdropBlur) {
+    if let Some(radius) = number_with_signals(view, index, PropertyKey::BackdropBlur, signal_overrides) {
         if radius > 0.0 {
             let mut op = PaintOp::new(PaintOpCode::BackdropBlur);
             op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
@@ -438,6 +487,7 @@ fn emit_scene(
     view: &SceneGraphView<'_>,
     layout: &LayoutResult,
     stream: &mut PaintStream,
+    signal_overrides: &[(u32, f32)],
 ) -> Result<(), PaintError> {
     stream.clear();
     let boxes = absolute_boxes(view, layout)?;
@@ -450,8 +500,8 @@ fn emit_scene(
                 let node = view.node(index).ok_or(PaintError::InvalidTree)?;
                 let bounds = boxes[index];
 
-                let opacity = number(view, index, PropertyKey::Opacity).unwrap_or(1.0);
-                let z = number(view, index, PropertyKey::Z).unwrap_or(0.0);
+                let opacity = number_with_signals(view, index, PropertyKey::Opacity, signal_overrides).unwrap_or(1.0);
+                let z = number_with_signals(view, index, PropertyKey::Z, signal_overrides).unwrap_or(0.0);
                 validate_finite(&[opacity, z])?;
                 let layer = node.kind == NodeKind::Layer || opacity < 1.0 || z != 0.0;
                 if layer {
@@ -464,7 +514,7 @@ fn emit_scene(
                     depth += 1;
                 }
 
-                let mut transform = emit_transform(stream, view, index)?;
+                let mut transform = emit_transform(stream, view, index, signal_overrides)?;
                 if node.kind == NodeKind::Transform && !transform {
                     let mut op = PaintOp::new(PaintOpCode::PushTransform);
                     op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
@@ -479,12 +529,12 @@ fn emit_scene(
                     let mut op = PaintOp::new(PaintOpCode::PushClip);
                     op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
                     op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
-                    op.values[0] = number(view, index, PropertyKey::Radius).unwrap_or(0.0);
+                    op.values[0] = number_with_signals(view, index, PropertyKey::Radius, signal_overrides).unwrap_or(0.0);
                     stream.push(op);
                     depth += 1;
                 }
 
-                emit_draw_ops(stream, view, index, bounds)?;
+                emit_draw_ops(stream, view, index, bounds, signal_overrides)?;
                 work.push(Work::Exit(ExitState { layer, transform, clip }));
                 for child in node.children.iter().rev() {
                     work.push(Work::Enter(*child));
@@ -515,7 +565,21 @@ pub fn emit_paint_ops(
     layout: &LayoutResult,
     reusable_stream: &mut PaintStream,
 ) -> Result<(), PaintError> {
-    emit_scene(view, layout, reusable_stream)
+    emit_paint_ops_with_signals(view, layout, reusable_stream, &[])
+}
+
+/// Emits a new compositor property stream using the previously computed
+/// LayoutResult. No constraints pass or layout traversal is invoked here.
+pub fn emit_paint_ops_with_signals(
+    view: &SceneGraphView<'_>,
+    layout: &LayoutResult,
+    reusable_stream: &mut PaintStream,
+    signal_overrides: &[(u32, f32)],
+) -> Result<(), PaintError> {
+    for (_, value) in signal_overrides {
+        validate_finite(&[*value])?;
+    }
+    emit_scene(view, layout, reusable_stream, signal_overrides)
 }
 
 #[cfg(test)]
