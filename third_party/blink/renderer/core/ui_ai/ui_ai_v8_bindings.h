@@ -99,6 +99,16 @@ class CORE_EXPORT UiAiV8Bindings final {
   std::optional<UiAiPaintFrame> BuildPaintFrame() const;
   // Native browser projections exported from the committed effective scene.
   std::optional<std::string> BuildAXTreeUpdateJson() const;
+  std::optional<std::string> FindTextMatchesJson(
+      const String& query,
+      bool case_sensitive) const;
+  String CopySelectedText(float start_x,
+                          float start_y,
+                          float end_x,
+                          float end_y) const;
+  std::optional<std::string> ExtractTranslatableUnitsJson() const;
+  bool QueueTranslations(base::span<const uint32_t> node_indices,
+                          base::span<const String> translated_text);
   std::optional<std::string> BuildAutofillFormsJson() const;
   std::optional<ui_ai::RuntimeCdpResult> HandleCdpCommand(
       const std::string& method,
