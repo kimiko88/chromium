@@ -255,14 +255,10 @@ bool UiaiPaintController::Replay(
         ++save_depth;
         break;
       }
-      case 14: {  // BackdropBlur layer filter. The owning compositor may
-                 // promote this operation to a render-surface effect.
-        SkPaint filter_paint;
-        const float radius = std::max(0.0f, op.values[0]);
-        filter_paint.setImageFilter(
-            SkImageFilters::Blur(radius, radius, nullptr));
-        canvas->saveLayer(&bounds, &filter_paint);
-        ++save_depth;
+      case 14: {  // BackdropBlur is promoted to a compositor render-surface
+                 // effect by the cc adapter. A standalone canvas/PDF replay
+                 // cannot sample the already-painted backdrop safely, so it
+                 // preserves stack balance and leaves the effect to that path.
         break;
       }
       default:
@@ -292,11 +288,12 @@ bool UiaiPaintController::ApplyCompositorOnly(
                   &op)) {
       return false;
     }
+    if (op.opcode != 1 && op.opcode != 2 &&
+        op.opcode != 8 && op.opcode != 10) {
+      continue;
+    }
     if (op.resource_id >= node_layers.size() ||
         !node_layers[op.resource_id]) {
-      // Structural markers can legitimately have no composited layer mapping.
-      if (op.opcode == 9 || op.opcode == 11 || op.opcode == 13)
-        continue;
       return false;
     }
 
