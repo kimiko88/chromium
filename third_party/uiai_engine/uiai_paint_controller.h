@@ -33,7 +33,8 @@ class UiaiPaintController final {
   bool Replay(base::span<const uint8_t> op_bytes,
               base::span<const uint8_t> data,
               SkCanvas* canvas,
-              const ImageResolver& image_resolver = ImageResolver()) const;
+              const ImageResolver& image_resolver = ImageResolver(),
+              bool require_complete_output = false) const;
 
   // Updates only existing cc::Layer properties for compositor-safe PaintOps.
   // The caller supplies node-index -> layer mapping built with the last
