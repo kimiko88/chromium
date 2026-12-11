@@ -192,7 +192,8 @@ TEST(UiaiDocumentHostTest, AT13RuntimeTrapPersistsPreferBlinkForSevenDays) {
         "doc-spa", shared_flags, 101,
         R"({"formValues":{"email":"a@example.test"},"scrollY":500})"));
     EXPECT_EQ(host.mode(), uiai::DocumentMode::kBlinkFallback);
-    EXPECT_TRUE(host.SaveSitePolicyCache());
+    // ObserveSharedFlags persists PreferBlink before Blink resumes.
+    EXPECT_TRUE(base::PathExists(cache_path));
   }
 
   {
@@ -209,6 +210,52 @@ TEST(UiaiDocumentHostTest, AT13RuntimeTrapPersistsPreferBlinkForSevenDays) {
                   /*force_deopt_count=*/0, /*now_ms=*/103),
               uiai::DocumentMode::kSgbinFastPath);
   }
+}
+
+TEST(UiaiDocumentHostTest, AT14MapsHydratedSnapshotForTheNextAppShellFrame) {
+  base::ScopedTempDir temporary_directory;
+  ASSERT_TRUE(temporary_directory.CreateUniqueTempDir());
+  const base::FilePath cache_path =
+      temporary_directory.GetPath().AppendASCII("policy.cache");
+  const base::FilePath snapshots =
+      temporary_directory.GetPath().AppendASCII("snapshots");
+
+  std::vector<uint8_t> app_shell;
+  {
+    uiai::UiAiDocumentHost first_visit(cache_path, snapshots);
+    constexpr char kSource[] = R"(
+      col(id: "root", w: 320px, h: 240px, pad: 12px) {
+        box(id: "app-shell", w: 296px, h: 180px, bg: #336699) {}
+      }
+    )";
+    ASSERT_TRUE(first_visit.CompileNativeSource(kSource, &app_shell));
+    ASSERT_TRUE(first_visit.ValidateSgbin(app_shell));
+    ASSERT_TRUE(first_visit.StorePostHydrationSnapshot(
+        "profile-partition", "/app", app_shell,
+        /*created_at_ms=*/1500, /*scene_fingerprint=*/0x1234));
+  }
+
+  uiai::UiAiDocumentHost next_visit(cache_path, snapshots);
+  bool mapped = false;
+  EXPECT_EQ(next_visit.DecideNavigationWithSnapshot(
+                "app-shell-next-visit", "text/html",
+                "https://example.test", "/app",
+                "profile-partition", /*enable_uiai_engine=*/true,
+                /*force_deopt_count=*/0, /*now_ms=*/1600, &mapped),
+            uiai::DocumentMode::kSgbinFastPath);
+  ASSERT_TRUE(mapped);
+
+  const base::span<const uint8_t> mapped_bytes =
+      next_visit.mapped_snapshot();
+  ASSERT_FALSE(mapped_bytes.empty());
+  EXPECT_TRUE(next_visit.ValidateSgbin(mapped_bytes));
+
+  std::vector<uint8_t> operations;
+  std::vector<uint8_t> data;
+  ASSERT_TRUE(next_visit.PrepareFrameFromMappedSnapshot(
+      "app-shell-next-visit", 320.0f, 240.0f, &operations, &data));
+  EXPECT_FALSE(operations.empty());
+  EXPECT_EQ(next_visit.layout_invocations_for_testing(), 1u);
 }
 
 TEST(UiaiPaintControllerTest, RejectsUnbalancedPushPopAndTruncatedRecords) {
