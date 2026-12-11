@@ -1428,6 +1428,100 @@ mod tests {
     }
 
     #[test]
+    fn class_state_geometry_binding_requests_one_layout_pass() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.id = Some("card".into());
+        root.props.push(Property {
+            key: PropertyKey::Width,
+            value: PropertyValue::F32(100.0),
+            binding: BindingMode::Signal(0),
+        });
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(40.0)));
+        let document = ResolvedDocument {
+            root,
+            theme: Vec::new(),
+            signals: vec![signal(SignalKind::Bool, 0.0)],
+        };
+        let classes = ClassStateMap {
+            bindings: vec![ClassStateBinding {
+                class_name: "expanded".into(),
+                signal_index: 0,
+                legacy_node_id: Some("card".into()),
+            }],
+        };
+        let bytes = write_sgbin(&document).expect("SGBIN");
+        let mut state = RuntimeState::new(
+            document,
+            bytes,
+            BTreeMap::new(),
+            BTreeMap::from([("card".into(), 0)]),
+            classes,
+            Constraints::default(),
+        ).expect("runtime");
+        let before = state.layout_generation();
+        state.queue_toggle_class("card", "expanded", Some(true));
+        let commit = state.commit_microtask_batch(|_, _| None).expect("commit");
+        assert_eq!(commit.dirty, DirtyFlag::LayoutRequired);
+        assert_eq!(state.layout_generation(), before + 1);
+        assert!((state.layout_result().boxes[0].width - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn missing_text_metrics_keeps_the_entire_batch_pending() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.id = Some("root".into());
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(80.0)));
+        let document = ResolvedDocument {
+            root,
+            theme: Vec::new(),
+            signals: vec![signal(SignalKind::F32, 1.0)],
+        };
+        let mut state = runtime(document, &[("fade", 0)], Constraints::default());
+        state.queue_set_signal("fade", RuntimeValue::F32(0.25)).expect("queue signal");
+        state.queue_set_text(0, "new content").expect("queue text");
+        let before = state.layout_generation();
+        assert_eq!(
+            state.commit_microtask_batch(|_, _| None),
+            Err(RuntimeError::MissingTextMetrics(0)),
+        );
+        assert_eq!(state.get_signal("fade"), Some(RuntimeValue::F32(1.0)));
+        assert_eq!(state.layout_generation(), before);
+
+        let commit = state.commit_microtask_batch(|_, text|
+            Some((text.len() as f32 * 6.0, 14.0))
+        ).expect("retry with Blink metrics");
+        assert_eq!(commit.dirty, DirtyFlag::LayoutRequired);
+        assert_eq!(state.get_signal("fade"), Some(RuntimeValue::F32(0.25)));
+        assert_eq!(state.dynamic_patches().get(0).unwrap().text.as_deref(), Some("new content"));
+        assert_eq!(state.layout_generation(), before + 1);
+    }
+
+    #[test]
+    fn pointer_move_emits_enter_and_leave_on_hit_target_changes() {
+        let mut root = SceneNode::new(NodeKind::Row);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(60.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(24.0)));
+        let mut first = SceneNode::new(NodeKind::Button);
+        first.id = Some("first".into());
+        first.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(20.0)));
+        first.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+        let mut second = SceneNode::new(NodeKind::Button);
+        second.id = Some("second".into());
+        second.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(20.0)));
+        second.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+        root.children.extend([first, second]);
+
+        let mut state = runtime(ResolvedDocument::new(root), &[], Constraints::default());
+        state.dispatch_pointer_event(5.0, 5.0, PointerEventKind::Move);
+        state.dispatch_pointer_event(25.0, 5.0, PointerEventKind::Move);
+        let events = state.drain_events();
+        let types: Vec<&str> = events.iter().map(|event| event.event_type.as_str()).collect();
+        assert!(types.contains(&"pointerenter"));
+        assert!(types.contains(&"pointerleave"));
+        assert!(types.iter().filter(|kind| **kind == "pointermove").count() == 2);
+    }
+
+    #[test]
     fn input_and_submit_events_are_serialized_with_the_required_shape() {
         let mut root = SceneNode::new(NodeKind::Form);
         root.id = Some("form".into());
