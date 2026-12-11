@@ -869,10 +869,19 @@ impl ProjectionSnapshot {
         if depth >= MAX_CDP_TREE_DEPTH {
             return "{}".to_owned();
         }
-        let (node_type, node_name, node_value) = if matches!(node.kind, NodeKind::Text | NodeKind::Run) {
-            (3, "#text".to_owned(), node.payload.clone().unwrap_or_default())
+        let is_text_leaf = node.kind == NodeKind::Text
+            || (matches!(node.kind, NodeKind::Run | NodeKind::Prose)
+                && node.children.is_empty()
+                && node.payload.is_some());
+        let (node_type, node_name, local_name, node_value) = if is_text_leaf {
+            (3, "#text".to_owned(), String::new(), node.payload.clone().unwrap_or_default())
         } else {
-            (1, node.tag_name.to_ascii_uppercase(), String::new())
+            (
+                1,
+                node.tag_name.to_ascii_uppercase(),
+                node.tag_name.to_ascii_lowercase(),
+                String::new(),
+            )
         };
         let attributes = self.cdp_attributes(node);
         let children = node
@@ -887,7 +896,7 @@ impl ProjectionSnapshot {
             node.node_idx + 1,
             node_type,
             json_escape(&node_name),
-            json_escape(&node.tag_name),
+            json_escape(&local_name),
             json_escape(&node_value),
             node.children.len(),
             attributes,
