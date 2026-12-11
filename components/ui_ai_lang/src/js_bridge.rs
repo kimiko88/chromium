@@ -1085,6 +1085,43 @@ impl RuntimeState {
         self.dispatch_value_event(node_idx, new_value.into(), "input")
     }
 
+    /// Queue Autofill values as one prevalidated microtask batch.
+    ///
+    /// Every target must be an input primitive before any event is queued. The
+    /// caller commits the batch through commit_microtask_batch(), after which
+    /// values are visible through DynamicPatchTable and input events are
+    /// delivered to the existing JS bridge queue.
+    pub fn apply_autofill_batch(
+        &mut self,
+        patches: &[(u32, String)],
+    ) -> Result<(), RuntimeError> {
+        for (node_idx, _) in patches {
+            self.ensure_node_kind(*node_idx as usize, &[NodeKind::Input])?;
+        }
+        for (node_idx, value) in patches {
+            self.dispatch_input_event(*node_idx as usize, value.clone())?;
+        }
+        Ok(())
+    }
+
+    /// Queue translated text payloads without changing scene structure.
+    /// The caller must commit with fresh shaped metrics before the frame paints.
+    pub fn queue_text_batch(
+        &mut self,
+        patches: &[(u32, String)],
+    ) -> Result<(), RuntimeError> {
+        for (node_idx, _) in patches {
+            self.ensure_node_kind(
+                *node_idx as usize,
+                &[NodeKind::Text, NodeKind::Run, NodeKind::Prose],
+            )?;
+        }
+        for (node_idx, value) in patches {
+            self.queue_set_text(*node_idx as usize, value.clone())?;
+        }
+        Ok(())
+    }
+
     pub fn dispatch_change_event(&mut self, node_idx: usize, new_value: impl Into<String>) -> Result<(), RuntimeError> {
         self.dispatch_value_event(node_idx, new_value.into(), "change")
     }
