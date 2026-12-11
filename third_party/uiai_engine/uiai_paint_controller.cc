@@ -380,6 +380,11 @@ std::vector<uint8_t> UiaiPaintController::RenderToSkPdf(
   constexpr size_t kMaximumPdfPages = 4096;
   const float page_width_css_px = page_width_pt * kCssPixelsPerPoint;
   const float page_height_css_px = page_height_pt * kCssPixelsPerPoint;
+  if (!std::isfinite(page_width_css_px) ||
+      !std::isfinite(page_height_css_px) ||
+      page_width_css_px <= 0.0f || page_height_css_px <= 0.0f) {
+    return {};
+  }
   const double requested_pages =
       std::ceil(static_cast<double>(content_height_css_px) /
                 static_cast<double>(page_height_css_px));
