@@ -3838,7 +3838,8 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
   // automatically inherit Blink's scroll/property-tree nodes for a new child.
   // Until those nodes are explicitly bridged, every other case must stay on
   // Blink rather than display a UI-AI surface at the wrong document position.
-  if (!runtime || !runtime->IsActive() || !root_layer ||
+  if (!runtime || !runtime->IsActive() ||
+      runtime->RequiresBlinkFallback() || !root_layer ||
       !frame_->IsMainFrame() || frame_->Tree().FirstChild() ||
       !page || !layout_view || !frame_->GetDocument() ||
       !scrollable_areas_with_scroll_node_.empty() ||
