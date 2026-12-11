@@ -2038,6 +2038,25 @@ mod tests {
     }
 
     #[test]
+    fn unicode_case_insensitive_search_maps_accented_utf8_ranges() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(200.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(40.0)));
+        let mut text_node = SceneNode::new(NodeKind::Text).with_payload("Café déjà vu");
+        text_node.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(160.0)));
+        text_node.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+        root.children.push(text_node);
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN");
+        let projection = projection(&bytes);
+        let matches = projection.flat_text_index().find_matches("CAFÉ", false);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(
+            &projection.flat_text_index().full_text[matches[0].byte_start..matches[0].byte_end],
+            "Café"
+        );
+    }
+
+    #[test]
     fn selection_spans_multiple_inline_nodes_and_copy_adds_only_block_newlines() {
         let bytes = test_scene();
         let projection = projection(&bytes);
