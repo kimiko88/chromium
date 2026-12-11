@@ -221,7 +221,6 @@ struct NodeRuntimeInfo {
     parent: Option<usize>,
     depth: usize,
     condition_signals: BTreeMap<String, u32>,
-    legacy_attributes: Vec<(String, String)>,
     z_index: f32,
 }
 
@@ -242,7 +241,6 @@ pub struct RuntimeState {
     signals: Vec<SignalSlot>,
     signal_names: BTreeMap<String, u32>,
     signal_dirty: Vec<DirtyFlag>,
-    signal_property_keys: Vec<Vec<PropertyKey>>,
     dynamic_patches: DynamicPatchTable,
     legacy_id_map: LegacyIdMap,
     class_state_map: ClassStateMap,
@@ -283,7 +281,7 @@ impl RuntimeState {
             parsed.document,
             bytes,
             parsed.signal_names,
-            LegacyIdMap::new(),
+            collect_id_map(&parsed.document),
             ClassStateMap::default(),
             constraints,
         )
@@ -344,7 +342,7 @@ impl RuntimeState {
                 slot.name = Some(name.clone());
             }
         }
-        let (signal_dirty, signal_property_keys) = build_signal_dependencies(&resolved);
+        let signal_dirty = build_signal_dependencies(&resolved);
         let initial_layout = compute_layout_with_overrides(
             &view, &[], &[], constraints,
         )?;
@@ -356,7 +354,6 @@ impl RuntimeState {
             signals: signal_slots,
             signal_names,
             signal_dirty,
-            signal_property_keys,
             dynamic_patches: DynamicPatchTable::default(),
             legacy_id_map,
             class_state_map,
@@ -714,12 +711,11 @@ fn build_node_runtime_info(document: &ResolvedDocument) -> Vec<NodeRuntimeInfo> 
         });
         let z_index = node.props.iter().find_map(|property| {
             if property.key == PropertyKey::Z {
-                if let PropertyValue::F32(value) = property.value { return Some(value); }
+                if let PropertyValue::F32(value) = &property.value { return Some(*value); }
             }
             None
         }).unwrap_or(0.0);
         let mut condition_signals = BTreeMap::new();
-        let mut legacy_attributes = Vec::new();
         for property in &node.props {
             if property.key == PropertyKey::Condition {
                 if let (PropertyValue::String(value), BindingMode::Literal) = (&property.value, property.binding) {
@@ -727,12 +723,6 @@ fn build_node_runtime_info(document: &ResolvedDocument) -> Vec<NodeRuntimeInfo> 
                         if let Ok(index) = index.parse::<u32>() {
                             condition_signals.insert(label.to_owned(), index);
                         }
-                    }
-                }
-            } else if property.key == PropertyKey::LegacyAttribute {
-                if let PropertyValue::String(value) = &property.value {
-                    if let Some((name, value)) = value.split_once('=') {
-                        legacy_attributes.push((name.to_owned(), value.to_owned()));
                     }
                 }
             }
@@ -747,7 +737,6 @@ fn build_node_runtime_info(document: &ResolvedDocument) -> Vec<NodeRuntimeInfo> 
             parent,
             depth,
             condition_signals,
-            legacy_attributes,
             z_index,
         });
         for child in node.children.iter().rev() {
@@ -757,22 +746,18 @@ fn build_node_runtime_info(document: &ResolvedDocument) -> Vec<NodeRuntimeInfo> 
     result
 }
 
-fn build_signal_dependencies(document: &ResolvedDocument) -> (Vec<DirtyFlag>, Vec<Vec<PropertyKey>>) {
+fn build_signal_dependencies(document: &ResolvedDocument) -> Vec<DirtyFlag> {
     let mut dirty = vec![DirtyFlag::Clean; document.signals.len()];
-    let mut properties = vec![Vec::new(); document.signals.len()];
     for node in resolved_nodes(document) {
         for property in &node.props {
             if let BindingMode::Signal(index) = property.binding {
                 if let Some(slot) = dirty.get_mut(index as usize) {
                     slot.merge(classify_property(property.key));
                 }
-                if let Some(keys) = properties.get_mut(index as usize) {
-                    keys.push(property.key);
-                }
             }
         }
     }
-    (dirty, properties)
+    dirty
 }
 
 fn classify_property(key: PropertyKey) -> DirtyFlag {
