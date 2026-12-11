@@ -69,6 +69,7 @@ TEST(UiAiCompositorLayerTest, RecordsRasterizedFrameIntoCcDisplayList) {
   ASSERT_TRUE(layer.UpdateFrame(operations, {}, 16.0f, 16.0f, 1.0f));
   ASSERT_TRUE(layer.has_frame());
   ASSERT_TRUE(layer.layer());
+  EXPECT_EQ(layer.layer()->blend_mode(), SkBlendMode::kSrc);
   EXPECT_EQ(layer.layer()->bounds(), gfx::Size(16, 16));
 
   auto display_list = layer.PaintContentsToDisplayList();
