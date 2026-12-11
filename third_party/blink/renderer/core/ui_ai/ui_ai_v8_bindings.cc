@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/ui_ai/ui_ai_v8_bindings.h"
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -99,6 +100,7 @@ UiAiV8Bindings::~UiAiV8Bindings() {
   DetachFromFrameView();
   event_batch_callback_.Reset();
   host_object_.Reset();
+  shared_flags_buffer_.Reset();
   script_state_ = nullptr;
 }
 
@@ -114,6 +116,23 @@ bool UiAiV8Bindings::Install(const String& legacy_dom_shim_source) {
   v8::Isolate* isolate = script_state_->GetIsolate();
   v8::Local<v8::Context> context = script_state_->GetContext();
   v8::Local<v8::Object> host = v8::Object::New(isolate);
+
+  // The shim sets shared_flags[2] when it observes a DOM operation that
+  // cannot be represented in the immutable scene graph. The host samples
+  // this realm-owned buffer at the pre-frame lifecycle boundary.
+  if (shared_flags_buffer_.IsEmpty()) {
+    std::shared_ptr<v8::BackingStore> backing_store =
+        v8::ArrayBuffer::NewBackingStore(isolate, sizeof(uint32_t) * 3);
+    std::memset(backing_store->Data(), 0, backing_store->ByteLength());
+    shared_flags_buffer_.Reset(
+        isolate, v8::ArrayBuffer::New(isolate, std::move(backing_store)));
+  }
+  if (!context->Global()
+           ->Set(context, V8AtomicString(isolate, "__uiaiSharedFlags"),
+                 shared_flags_buffer_.Get(isolate))
+           .FromMaybe(false)) {
+    return false;
+  }
 
   host_object_.Reset(isolate, host);
   if (!host->Set(context, V8AtomicString(isolate, "isLegacyPage"),
@@ -295,6 +314,19 @@ void UiAiV8Bindings::DispatchSubmit(uint32_t node_idx) {
 
 bool UiAiV8Bindings::RequiresBlinkFallback() const {
   return ui_ai::runtime_requires_blink_fallback(*runtime_);
+}
+
+std::array<uint32_t, 3> UiAiV8Bindings::ReadSharedFlags() const {
+  std::array<uint32_t, 3> flags{};
+  if (shared_flags_buffer_.IsEmpty())
+    return flags;
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  std::shared_ptr<v8::BackingStore> backing =
+      shared_flags_buffer_.Get(isolate)->GetBackingStore();
+  if (!backing || backing->ByteLength() < sizeof(flags))
+    return flags;
+  std::memcpy(flags.data(), backing->Data(), sizeof(flags));
+  return flags;
 }
 
 std::optional<uint32_t> UiAiV8Bindings::ResolveNodeId(const String& id) const {
