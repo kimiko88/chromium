@@ -208,6 +208,7 @@ pub enum PaintError {
     InvalidTree,
     StreamTooLarge,
     UnbalancedStack,
+    UnsupportedPaintFeature(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -334,6 +335,15 @@ fn string<'data>(view: &SceneGraphView<'data>, index: usize, key: PropertyKey) -
     string_with_signals(view, index, key, &[])
 }
 
+fn has_property(
+    view: &SceneGraphView<'_>,
+    index: usize,
+    key: PropertyKey,
+) -> bool {
+    view.node(index).is_some_and(|node|
+        view.properties_for(node).iter().any(|property| property.key == key))
+}
+
 fn text_numeric_property(
     view: &SceneGraphView<'_>,
     index: usize,
@@ -341,7 +351,7 @@ fn text_numeric_property(
     signal_overrides: &[(u32, f32)],
     default: f32,
 ) -> f32 {
-    if property(view, index, key).is_none() {
+    if !has_property(view, index, key) {
         return default;
     }
     match property_with_signals(view, index, key, signal_overrides) {
@@ -355,7 +365,7 @@ fn text_align_flags(
     index: usize,
     signal_overrides: &[(u32, f32)],
 ) -> u16 {
-    if property(view, index, PropertyKey::TextAlign).is_none() {
+    if !has_property(view, index, PropertyKey::TextAlign) {
         return 0; // Default: start.
     }
     match property_with_signals(view, index, PropertyKey::TextAlign, signal_overrides) {
@@ -365,6 +375,71 @@ fn text_align_flags(
         Some(PropertyValueView::StringRef("justify")) => 3,
         _ => u16::MAX,
     }
+}
+
+fn validate_paint_support(
+    view: &SceneGraphView<'_>,
+    index: usize,
+    signal_overrides: &[(u32, f32)],
+) -> Result<(), PaintError> {
+    let node = view.node(index).ok_or(PaintError::InvalidTree)?;
+    match node.kind {
+        NodeKind::Input => {
+            return Err(PaintError::UnsupportedPaintFeature(
+                "input controls require native control painting",
+            ));
+        }
+        NodeKind::Image => {
+            return Err(PaintError::UnsupportedPaintFeature(
+                "image resources require a Blink image resolver",
+            ));
+        }
+        _ => {}
+    }
+
+    if has_property(view, index, PropertyKey::Border) {
+        return Err(PaintError::UnsupportedPaintFeature(
+            "border painting is not represented in PaintOp v1",
+        ));
+    }
+    if has_property(view, index, PropertyKey::Shadow) {
+        return Err(PaintError::UnsupportedPaintFeature(
+            "CSS shadow parsing is not represented in PaintOp v1",
+        ));
+    }
+    if has_property(view, index, PropertyKey::Disabled) {
+        return Err(PaintError::UnsupportedPaintFeature(
+            "disabled control appearance is not represented in PaintOp v1",
+        ));
+    }
+    if has_property(view, index, PropertyKey::Blend) &&
+        !matches!(
+            property_with_signals(view, index, PropertyKey::Blend, signal_overrides),
+            Some(PropertyValueView::StringRef("normal"))
+        ) {
+        return Err(PaintError::UnsupportedPaintFeature(
+            "non-normal blend modes require a compositor effect node",
+        ));
+    }
+    if let Some(value) =
+        property_with_signals(view, index, PropertyKey::Z, signal_overrides) {
+        if !matches!(value, PropertyValueView::F32(value) if value == 0.0) {
+            return Err(PaintError::UnsupportedPaintFeature(
+                "non-zero z-order requires sibling layer sorting",
+            ));
+        }
+    }
+    if has_property(view, index, PropertyKey::BackdropBlur) {
+        if !matches!(
+            property_with_signals(view, index, PropertyKey::BackdropBlur, signal_overrides),
+            Some(PropertyValueView::F32(value)) if value == 0.0
+        ) {
+            return Err(PaintError::UnsupportedPaintFeature(
+                "backdrop blur requires a compositor render surface",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn absolute_boxes(
@@ -565,6 +640,7 @@ fn emit_scene(
         match item {
             Work::Enter(index) => {
                 let node = view.node(index).ok_or(PaintError::InvalidTree)?;
+                validate_paint_support(view, index, signal_overrides)?;
                 let bounds = boxes[index];
 
                 let opacity = number_with_signals(view, index, PropertyKey::Opacity, signal_overrides).unwrap_or(1.0);
