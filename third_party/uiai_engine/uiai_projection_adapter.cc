@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -212,10 +214,47 @@ bool BuildAXTreeUpdateFromJson(std::string_view json,
       sorted_ids.end()) {
     return false;
   }
+  std::map<ui::AXNodeID, ui::AXNodeID> parent_by_child;
   for (const ui::AXNodeData& node : candidate.nodes) {
     for (ui::AXNodeID child_id : node.child_ids) {
       if (!std::binary_search(sorted_ids.begin(), sorted_ids.end(), child_id))
         return false;
+      if (!parent_by_child.emplace(child_id, node.id).second)
+        return false;
+    }
+  }
+
+  // Every non-root node must have exactly the parent declared in parentId.
+  // Walking the parent chain from every node also rules out disconnected
+  // islands and cycles before the update reaches ui::AXTree.
+  for (const base::Value& entry : *nodes) {
+    const base::Value::Dict* node = entry.GetIfDict();
+    if (!node)
+      return false;
+    const std::optional<int> id = node->FindInt("id");
+    if (!id)
+      return false;
+    const std::optional<int> declared_parent = node->FindInt("parentId");
+    if (*id == candidate.root_id) {
+      if (declared_parent || parent_by_child.contains(*id))
+        return false;
+      continue;
+    }
+    const auto parent = parent_by_child.find(*id);
+    if (!declared_parent || parent == parent_by_child.end() ||
+        *declared_parent != parent->second) {
+      return false;
+    }
+
+    std::set<ui::AXNodeID> visited;
+    ui::AXNodeID current = *id;
+    while (current != candidate.root_id) {
+      if (!visited.insert(current).second)
+        return false;
+      const auto ancestor = parent_by_child.find(current);
+      if (ancestor == parent_by_child.end())
+        return false;
+      current = ancestor->second;
     }
   }
 
@@ -249,8 +288,7 @@ bool BuildAutofillFormsFromJson(std::string_view json,
     const std::string* form_id = FindString(*form_dict, "id");
     const std::string* form_name = FindString(*form_dict, "name");
     const std::string* action = FindString(*form_dict, "action");
-    form.set_renderer_id(autofill::FormRendererId(
-        static_cast<uint64_t>(*renderer_id)));
+    form.set_renderer_id(autofill::FormRendererId(*renderer_id));
     form.set_id_attribute(base::UTF8ToUTF16(form_id ? *form_id : std::string()));
     form.set_name_attribute(
         base::UTF8ToUTF16(form_name ? *form_name : std::string()));
@@ -297,7 +335,7 @@ bool BuildAutofillFormsFromJson(std::string_view json,
       const base::Value::Dict* bounds_dict = field_dict->FindDict("bounds");
 
       field.set_renderer_id(
-          autofill::FieldRendererId(static_cast<uint64_t>(*field_id)));
+          autofill::FieldRendererId(*field_id));
       field.set_host_form_id(form.renderer_id());
       field.set_id_attribute(base::UTF8ToUTF16(id ? *id : std::string()));
       field.set_name_attribute(base::UTF8ToUTF16(name ? *name : std::string()));
