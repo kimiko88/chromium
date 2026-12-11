@@ -95,7 +95,15 @@ class UiAiDocumentHost final {
                          float viewport_width,
                          float viewport_height,
                          std::vector<uint8_t>* op_bytes,
-                         std::vector<uint8_t>* data_bytes) const;
+                         std::vector<uint8_t>* data_bytes);
+
+  bool ApplyCompositorOnly(
+      base::span<const uint8_t> op_bytes,
+      base::span<const scoped_refptr<cc::Layer>> node_layers) const;
+
+  uint64_t layout_invocations_for_testing() const {
+    return layout_invocations_;
+  }
 
   std::vector<uint8_t> RenderToSkPdf(
       base::span<const uint8_t> effective_sgbin,
@@ -112,6 +120,7 @@ class UiAiDocumentHost final {
   std::unique_ptr<base::MemoryMappedFile> mapped_snapshot_;
   RuntimeDeoptCallback runtime_deopt_callback_;
   UiaiPaintController paint_controller_;
+  uint64_t layout_invocations_ = 0;
   DocumentMode mode_ = DocumentMode::kProbing;
 };
 
