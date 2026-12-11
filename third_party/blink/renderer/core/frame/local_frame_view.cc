@@ -95,9 +95,8 @@
 #include "third_party/blink/renderer/core/frame/frame_view_auto_size_info.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
-#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
-#include "third_party/uiai_engine/uiai_compositor_layer.h"
 #include "third_party/blink/renderer/core/frame/local_frame_client.h"
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
 #include "third_party/blink/renderer/core/frame/local_frame_metrics_aggregator.h"
 #include "third_party/blink/renderer/core/frame/location.h"
 #include "third_party/blink/renderer/core/frame/page_scale_constraints_set.h"
@@ -208,6 +207,7 @@
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/uiai_engine/uiai_compositor_layer.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-blink.h"
 #include "ui/gfx/geometry/point_conversions.h"
@@ -3825,10 +3825,29 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
       window ? UiAiDocumentRuntime::FromIfExists(*window) : nullptr;
   cc::Layer* root_layer = RootCcLayer();
 
-  // A missing runtime, a speculative deopt, or disabled compositing must
-  // immediately restore the ordinary Blink-only output.
+  LayoutView* layout_view = GetLayoutView();
+  Page* page = GetPage();
+
+  // The initial adapter is deliberately limited to an unscrolled main-frame
+  // viewport. RootCcLayer() is the PaintArtifactCompositor root and does not
+  // automatically inherit Blink's scroll/property-tree nodes for a new child.
+  // Until those nodes are explicitly bridged, every other case must stay on
+  // Blink rather than display a UI-AI surface at the wrong document position.
   if (!runtime || !runtime->IsActive() || !root_layer ||
-      !frame_->GetDocument()) {
+      !frame_->IsMainFrame() || !page || !layout_view ||
+      !frame_->GetDocument() ||
+      !scrollable_areas_with_scroll_node_.empty() ||
+      frame_->LayoutZoomFactor() != 1.0f ||
+      page->GetVisualViewport().Scale() != 1.0f) {
+    remove_layer();
+    return;
+  }
+
+  const gfx::Rect document_bounds =
+      ToPixelSnappedRect(layout_view->DocumentRect());
+  if (document_bounds.x() != 0 || document_bounds.y() != 0 ||
+      document_bounds.width() > Size().width() ||
+      document_bounds.height() > Size().height()) {
     remove_layer();
     return;
   }
