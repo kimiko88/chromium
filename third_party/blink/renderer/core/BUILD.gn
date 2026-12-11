@@ -278,6 +278,8 @@ component("core") {
     "ui_ai/blink_scene_snapshot_builder.h",
     "ui_ai/ui_ai_v8_bindings.cc",
     "ui_ai/ui_ai_v8_bindings.h",
+    "ui_ai/ui_ai_document_runtime.cc",
+    "ui_ai/ui_ai_document_runtime.h",
   ]
 
   sources += blink_core_sources_bindings
