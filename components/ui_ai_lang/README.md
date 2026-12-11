@@ -11,7 +11,9 @@ Safe Rust implementation of the UI-AI scene graph core used by the Chromium fork
 - `sgbin.rs`: validated zero-copy reader over borrowed SGBIN bytes.
 - `layout.rs`: deterministic constraints-down / sizes-up layout.
 - `hybrid_scene.rs`: immutable SGBIN base plus a generational runtime overlay.
+- `js_bridge.rs`: typed signal slots, node-indexed dynamic patches, hit-test/event queues and frame-batched updates.
 - `html_css_converter.rs`: lowering from Blink-resolved DOM/style snapshots into `ResolvedDocument`, canonical source and SGBIN.
+- `js/legacy_dom_shim.js`: the native `window.uiai` API and the narrow legacy facade for converted pages.
 
 Every core module forbids unsafe code. The only unsafe allowance is isolated in `third_party/blink/renderer/core/ui_ai/bridge.rs`, the CXX boundary. There is no custom HTML parser or CSS selector/cascade implementation.
 
@@ -30,6 +32,16 @@ A caller should retain the Blink-rendered subtree whenever `ConversionReport` co
 `HybridScene` borrows the base SGBIN bytes and does not rewrite them. Base-node patches use `Replace`, `Hide` or an explicit ordered `InsertChildren` list. Runtime signal values are stored separately from the immutable signal table. Overlay slots use checked generations; exhausted slots are retired rather than wrapped.
 
 Updates report `SceneInvalidation::CompositorOnly` for compositor-only property changes and `SceneInvalidation::Layout` for geometry, text, structure or other layout-affecting changes. This metadata is ready for an adapter, but does not yet schedule Chromium compositor work.
+
+## JavaScript runtime
+
+The runtime API and V8 binding are described in [JAVASCRIPT_RUNTIME.md](JAVASCRIPT_RUNTIME.md). The Rust state is safe and does not mutate base SGBIN. The CXX boundary is isolated in `third_party/blink/renderer/core/ui_ai/bridge.rs`; the V8 context host and lifecycle scheduling are in `ui_ai_v8_bindings.{h,cc}`.
+
+Examples are available at:
+- `examples/native_page.js`
+- `examples/converted_legacy_page.js`
+
+The legacy shim exposes only a small selector/event/property surface. It does not emulate the full DOM or CSSOM. Arbitrary `innerHTML` updates need Blink fragment parsing and `convert_html_fragment`; the current V8 host deliberately does not install an innerHTML reconversion callback. Runtime text mutations require measured Blink text metrics.
 
 ## SGBIN profile notes
 
