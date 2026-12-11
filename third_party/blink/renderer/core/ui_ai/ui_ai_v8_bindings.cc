@@ -127,6 +127,7 @@ bool UiAiV8Bindings::Install(const String& legacy_dom_shim_source) {
       {"getText", GetTextCallback},
       {"getValue", GetValueCallback},
       {"getAttribute", GetAttributeCallback},
+      {"getProperty", GetPropertyCallback},
       {"hasClass", HasClassCallback},
       {"queueText", QueueTextCallback},
       {"queueValue", QueueValueCallback},
@@ -505,6 +506,22 @@ void UiAiV8Bindings::GetAttributeCallback(
   self->SetReturnJson(info, FromRustString(
       ui_ai::runtime_get_attribute(*self->runtime_, *index,
                                    ToRustStr(name))));
+}
+
+void UiAiV8Bindings::GetPropertyCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 2)
+    return;
+  auto index = ToUint32(info[0], self->script_state_->GetContext());
+  if (!index) {
+    info.GetReturnValue().Set(v8::Null(info.GetIsolate()));
+    return;
+  }
+  const std::string property = self->ToUtf8(info[1]);
+  self->SetReturnJson(info, FromRustString(
+      ui_ai::runtime_get_property(*self->runtime_, *index,
+                                  ToRustStr(property))));
 }
 
 void UiAiV8Bindings::HasClassCallback(
