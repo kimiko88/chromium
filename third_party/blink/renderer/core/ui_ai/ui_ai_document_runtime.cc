@@ -117,28 +117,41 @@ void UiAiDocumentRuntime::DispatchSubmit(uint32_t node_idx) {
     bindings_->DispatchSubmit(node_idx);
 }
 
-bool UiAiDocumentRuntime::DispatchInputForLegacyId(
+bool UiAiDocumentRuntime::DispatchInputForLegacyControl(
     const String& id,
+    const String& name,
     const String& value) {
-  auto node_idx = ResolveNodeId(id);
+  std::optional<uint32_t> node_idx = ResolveNodeId(id);
+  if (!node_idx && !name.empty() && bindings_) {
+    node_idx = bindings_->ResolveNodeByAttribute(String("name"), name);
+  }
   if (!node_idx)
     return false;
   DispatchInputEvent(*node_idx, value);
   return true;
 }
 
-bool UiAiDocumentRuntime::DispatchChangeForLegacyId(
+bool UiAiDocumentRuntime::DispatchChangeForLegacyControl(
     const String& id,
+    const String& name,
     const String& value) {
-  auto node_idx = ResolveNodeId(id);
+  std::optional<uint32_t> node_idx = ResolveNodeId(id);
+  if (!node_idx && !name.empty() && bindings_) {
+    node_idx = bindings_->ResolveNodeByAttribute(String("name"), name);
+  }
   if (!node_idx)
     return false;
   DispatchChangeEvent(*node_idx, value);
   return true;
 }
 
-bool UiAiDocumentRuntime::DispatchSubmitForLegacyId(const String& id) {
-  auto node_idx = ResolveNodeId(id);
+bool UiAiDocumentRuntime::DispatchSubmitForLegacyForm(
+    const String& id,
+    const String& name) {
+  std::optional<uint32_t> node_idx = ResolveNodeId(id);
+  if (!node_idx && !name.empty() && bindings_) {
+    node_idx = bindings_->ResolveNodeByAttribute(String("name"), name);
+  }
   if (!node_idx)
     return false;
   DispatchSubmit(*node_idx);
