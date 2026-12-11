@@ -850,6 +850,17 @@ fn count_nodes(document: &ResolvedDocument) -> usize {
     count
 }
 
+fn resolved_node_at(document: &ResolvedDocument, node_idx: usize) -> Option<&crate::SceneNode> {
+    let mut pending = vec![&document.root];
+    let mut index = 0usize;
+    while let Some(node) = pending.pop() {
+        if index == node_idx { return Some(node); }
+        index += 1;
+        for child in node.children.iter().rev() { pending.push(child); }
+    }
+    None
+}
+
 fn resolved_nodes(document: &ResolvedDocument) -> Vec<&crate::SceneNode> {
     let mut result = Vec::new();
     let mut stack = vec![&document.root];
