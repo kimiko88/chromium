@@ -2286,6 +2286,10 @@ mod tests {
             validate_json_object(&response).expect("response JSON object");
             assert!(response.starts_with('{') && response.ends_with('}'));
         }
+        assert!(
+            !projection.overlay_paint_stream().ops.is_empty(),
+            "Overlay.highlightNode must emit a native PaintOp"
+        );
         assert!(matches!(
             projection.handle_cdp_command("DOM.noSuchCommand", "{}"),
             Err(CdpError::UnknownMethod(_))
