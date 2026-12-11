@@ -1,0 +1,143 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+
+#include <utility>
+
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/platform/bindings/script_state.h"
+
+namespace blink {
+
+const char UiAiDocumentRuntime::kSupplementName[] = "UiAiDocumentRuntime";
+
+// static
+UiAiDocumentRuntime& UiAiDocumentRuntime::From(LocalDOMWindow& window) {
+  UiAiDocumentRuntime* supplement =
+      Supplement<LocalDOMWindow>::From<UiAiDocumentRuntime>(window);
+  if (!supplement) {
+    supplement = MakeGarbageCollected<UiAiDocumentRuntime>(window);
+    ProvideTo(window, supplement);
+  }
+  return *supplement;
+}
+
+// static
+UiAiDocumentRuntime* UiAiDocumentRuntime::FromIfExists(
+    LocalDOMWindow& window) {
+  return Supplement<LocalDOMWindow>::From<UiAiDocumentRuntime>(window);
+}
+
+// static
+bool UiAiDocumentRuntime::InstallNative(
+    ScriptState* script_state,
+    const std::string& canonical_source,
+    const String& legacy_dom_shim_source,
+    float viewport_width,
+    float viewport_height,
+    UiAiV8Bindings::TextMeasureCallback text_measure,
+    UiAiV8Bindings::FrameInvalidationCallback frame_invalidation) {
+  if (!script_state)
+    return false;
+  LocalDOMWindow* window = LocalDOMWindow::From(script_state);
+  if (!window)
+    return false;
+
+  auto binding = UiAiV8Bindings::CreateNative(
+      script_state, canonical_source, viewport_width, viewport_height,
+      std::move(text_measure), std::move(frame_invalidation));
+  return From(*window).Install(std::move(binding), legacy_dom_shim_source);
+}
+
+// static
+bool UiAiDocumentRuntime::InstallLegacy(
+    ScriptState* script_state,
+    base::span<const uint8_t> blink_snapshot,
+    const String& legacy_dom_shim_source,
+    float viewport_width,
+    float viewport_height,
+    UiAiV8Bindings::TextMeasureCallback text_measure,
+    UiAiV8Bindings::FrameInvalidationCallback frame_invalidation) {
+  if (!script_state)
+    return false;
+  LocalDOMWindow* window = LocalDOMWindow::From(script_state);
+  if (!window)
+    return false;
+
+  auto binding = UiAiV8Bindings::CreateLegacy(
+      script_state, blink_snapshot, viewport_width, viewport_height,
+      std::move(text_measure), std::move(frame_invalidation));
+  if (binding->RequiresBlinkFallback())
+    return false;
+  return From(*window).Install(std::move(binding), legacy_dom_shim_source);
+}
+
+bool UiAiDocumentRuntime::Install(
+    std::unique_ptr<UiAiV8Bindings> bindings,
+    const String& legacy_dom_shim_source) {
+  Dispose();
+  if (!bindings || !bindings->Install(legacy_dom_shim_source))
+    return false;
+  bindings_ = std::move(bindings);
+  return true;
+}
+
+bool UiAiDocumentRuntime::IsActive() const {
+  return bindings_ && !bindings_->RequiresBlinkFallback();
+}
+
+bool UiAiDocumentRuntime::RequiresBlinkFallback() const {
+  return !bindings_ || bindings_->RequiresBlinkFallback();
+}
+
+void UiAiDocumentRuntime::DispatchPointerEvent(float x,
+                                              float y,
+                                              const char* kind) {
+  if (IsActive())
+    bindings_->DispatchPointerEvent(x, y, kind);
+}
+
+void UiAiDocumentRuntime::DispatchInputEvent(uint32_t node_idx,
+                                            const String& value) {
+  if (IsActive())
+    bindings_->DispatchInputEvent(node_idx, value);
+}
+
+void UiAiDocumentRuntime::DispatchChangeEvent(uint32_t node_idx,
+                                             const String& value) {
+  if (IsActive())
+    bindings_->DispatchChangeEvent(node_idx, value);
+}
+
+void UiAiDocumentRuntime::DispatchSubmit(uint32_t node_idx) {
+  if (IsActive())
+    bindings_->DispatchSubmit(node_idx);
+}
+
+std::optional<uint32_t> UiAiDocumentRuntime::ResolveNodeId(
+    const String& id) const {
+  if (!IsActive())
+    return std::nullopt;
+  const std::string utf8 = id.Utf8();
+  const int64_t index =
+      ui_ai::runtime_resolve_id(*bindings_->runtime_, rust::Str(utf8));
+  if (index < 0 ||
+      index > std::numeric_limits<uint32_t>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<uint32_t>(index);
+}
+
+void UiAiDocumentRuntime::Dispose() {
+  if (bindings_)
+    bindings_->DetachFromFrameView();
+  bindings_.reset();
+}
+
+void UiAiDocumentRuntime::Trace(Visitor* visitor) const {
+  Supplement<LocalDOMWindow>::Trace(visitor);
+}
+
+}  // namespace blink
