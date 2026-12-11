@@ -334,6 +334,39 @@ fn string<'data>(view: &SceneGraphView<'data>, index: usize, key: PropertyKey) -
     string_with_signals(view, index, key, &[])
 }
 
+fn text_numeric_property(
+    view: &SceneGraphView<'_>,
+    index: usize,
+    key: PropertyKey,
+    signal_overrides: &[(u32, f32)],
+    default: f32,
+) -> f32 {
+    if property(view, index, key).is_none() {
+        return default;
+    }
+    match property_with_signals(view, index, key, signal_overrides) {
+        Some(PropertyValueView::F32(value)) => value,
+        _ => -1.0, // Explicitly mark a style which the current paint ABI cannot represent.
+    }
+}
+
+fn text_align_flags(
+    view: &SceneGraphView<'_>,
+    index: usize,
+    signal_overrides: &[(u32, f32)],
+) -> u16 {
+    if property(view, index, PropertyKey::TextAlign).is_none() {
+        return 0; // Default: start.
+    }
+    match property_with_signals(view, index, PropertyKey::TextAlign, signal_overrides) {
+        Some(PropertyValueView::StringRef("start" | "left")) => 0,
+        Some(PropertyValueView::StringRef("center")) => 1,
+        Some(PropertyValueView::StringRef("end" | "right")) => 2,
+        Some(PropertyValueView::StringRef("justify")) => 3,
+        _ => u16::MAX,
+    }
+}
+
 fn absolute_boxes(
     view: &SceneGraphView<'_>,
     layout: &LayoutResult,
@@ -380,6 +413,8 @@ fn emit_payload(
     payload: &str,
     font_size: f32,
     font_weight: f32,
+    text_align: u16,
+    max_lines: f32,
 ) -> Result<(), PaintError> {
     let (offset, len) = stream.append_data(payload.as_bytes())?;
     let mut op = PaintOp::new(code);
@@ -390,6 +425,8 @@ fn emit_payload(
     op.data_len = len;
     op.values[0] = font_size;
     op.values[1] = font_weight;
+    op.values[2] = max_lines;
+    op.flags = text_align;
     stream.push(op);
     Ok(())
 }
@@ -460,22 +497,31 @@ fn emit_draw_ops(
     match node.kind {
         NodeKind::Text | NodeKind::Rich | NodeKind::Prose | NodeKind::Button | NodeKind::Link => {
             if let Some(text) = node.payload {
+                let font_size = text_numeric_property(
+                    view, index, PropertyKey::FontSize, signal_overrides, 16.0,
+                );
+                let font_weight = text_numeric_property(
+                    view, index, PropertyKey::FontWeight, signal_overrides, 400.0,
+                );
+                let max_lines = text_numeric_property(
+                    view, index, PropertyKey::Lines, signal_overrides, 0.0,
+                );
                 emit_payload(
                     stream, PaintOpCode::DrawTextRun, index, bounds, foreground, text,
-                    number_with_signals(view, index, PropertyKey::FontSize, signal_overrides).unwrap_or(16.0),
-                    number_with_signals(view, index, PropertyKey::FontWeight, signal_overrides).unwrap_or(400.0),
+                    font_size, font_weight,
+                    text_align_flags(view, index, signal_overrides), max_lines,
                 )?;
             }
         }
         NodeKind::Image => {
             if let Some(source) = node.payload {
-                emit_payload(stream, PaintOpCode::DrawImage, index, bounds, 0, source, 0.0, 0.0)?;
+                emit_payload(stream, PaintOpCode::DrawImage, index, bounds, 0, source, 0.0, 0.0, 0, 0.0)?;
             }
         }
         NodeKind::Path => {
             let path_data = node.payload.or_else(|| string(view, index, PropertyKey::PathData));
             if let Some(path_data) = path_data {
-                emit_payload(stream, PaintOpCode::DrawPath, index, bounds, foreground, path_data, 0.0, 0.0)?;
+                emit_payload(stream, PaintOpCode::DrawPath, index, bounds, foreground, path_data, 0.0, 0.0, 0, 0.0)?;
             }
         }
         _ => {}
