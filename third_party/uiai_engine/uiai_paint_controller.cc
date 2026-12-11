@@ -116,6 +116,40 @@ std::string Payload(base::span<const uint8_t> data, const DecodedOp& op) {
                       length);
 }
 
+// Each push opcode must be matched by its own pop opcode. Treating every pop
+// as a generic canvas restore can silently accept a corrupt/mis-nested stream.
+class CanvasStateStack final {
+ public:
+  explicit CanvasStateStack(SkCanvas* canvas) : canvas_(canvas) {}
+  CanvasStateStack(const CanvasStateStack&) = delete;
+  CanvasStateStack& operator=(const CanvasStateStack&) = delete;
+
+  ~CanvasStateStack() {
+    while (!stack_.empty()) {
+      canvas_->restore();
+      stack_.pop_back();
+    }
+  }
+
+  void Push(uint16_t matching_pop_opcode) {
+    stack_.push_back(matching_pop_opcode);
+  }
+
+  bool Pop(uint16_t pop_opcode) {
+    if (stack_.empty() || stack_.back() != pop_opcode)
+      return false;
+    stack_.pop_back();
+    canvas_->restore();
+    return true;
+  }
+
+  bool empty() const { return stack_.empty(); }
+
+ private:
+  SkCanvas* canvas_;
+  std::vector<uint16_t> stack_;
+};
+
 void ShapeAndDrawText(SkCanvas* canvas,
                       const DecodedOp& op,
                       const std::string& text) {
@@ -156,7 +190,7 @@ bool UiaiPaintController::Replay(
   if (!canvas || op_bytes.size() % kPaintOpRecordSize != 0)
     return false;
 
-  int save_depth = 0;
+  CanvasStateStack state_stack(canvas);
   const size_t operation_count = op_bytes.size() / kPaintOpRecordSize;
   for (size_t index = 0; index < operation_count; ++index) {
     const auto record = op_bytes.subspan(index * kPaintOpRecordSize,
@@ -225,16 +259,14 @@ bool UiaiPaintController::Replay(
       case 8: {  // PushLayer
         paint.setAlphaf(std::clamp(op.values[1], 0.0f, 1.0f));
         canvas->saveLayer(&bounds, &paint);
-        ++save_depth;
+        state_stack.Push(/*matching PopLayer=*/9);
         break;
       }
       case 9:  // PopLayer
       case 11: // PopTransform
       case 13: // PopClip
-        if (save_depth <= 0)
+        if (!state_stack.Pop(op.opcode))
           return false;
-        canvas->restore();
-        --save_depth;
         break;
       case 10: {  // PushTransform; UI-AI matrices are affine in the 2D plane.
         SkMatrix matrix;
@@ -242,12 +274,13 @@ bool UiaiPaintController::Replay(
                       op.values[1], op.values[5], op.values[13],
                       0.0f,          0.0f,          1.0f);
         canvas->save();
+        state_stack.Push(/*matching PopTransform=*/11);
         canvas->concat(matrix);
-        ++save_depth;
         break;
       }
       case 12: {  // PushClip
         canvas->save();
+        state_stack.Push(/*matching PopClip=*/13);
         const float radius = std::max(0.0f, op.values[0]);
         if (radius > 0.0f) {
           canvas->clipRRect(SkRRect::MakeRectXY(bounds, radius, radius));
@@ -268,12 +301,7 @@ bool UiaiPaintController::Replay(
     }
   }
 
-  if (save_depth != 0) {
-    while (save_depth-- > 0)
-      canvas->restore();
-    return false;
-  }
-  return true;
+  return state_stack.empty();
 }
 
 bool UiaiPaintController::ApplyCompositorOnly(
