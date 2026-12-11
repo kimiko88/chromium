@@ -33,6 +33,10 @@ pub enum DirtyFlag {
     LayoutRequired = 2,
 }
 
+impl Default for DirtyFlag {
+    fn default() -> Self { Self::Clean }
+}
+
 impl DirtyFlag {
     fn merge(&mut self, other: Self) {
         if other > *self {
