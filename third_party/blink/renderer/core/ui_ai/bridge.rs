@@ -133,7 +133,8 @@ mod ffi {
         fn runtime_apply_translations(
             runtime: &mut UiAiRuntime,
             node_indices: &[u32],
-            translated_text: &[String],
+            translations_utf8: &str,
+            byte_offsets: &[u32],
         ) -> Result<()>;
         fn runtime_autofill_forms_json(runtime: &UiAiRuntime) -> Result<String>;
         fn runtime_handle_cdp_command(
@@ -619,16 +620,28 @@ fn runtime_translatable_units_json(runtime: &UiAiRuntime) -> Result<String, Stri
 fn runtime_apply_translations(
     runtime: &mut UiAiRuntime,
     node_indices: &[u32],
-    translated_text: &[String],
+    translations_utf8: &str,
+    byte_offsets: &[u32],
 ) -> Result<(), String> {
-    if node_indices.len() != translated_text.len() {
-        return Err("translation node/text arrays have different lengths".to_owned());
+    if byte_offsets.len() != node_indices.len().saturating_add(1)
+        || byte_offsets.first().copied() != Some(0)
+        || byte_offsets.last().copied() != Some(translations_utf8.len() as u32)
+    {
+        return Err("translation UTF-8 offset table is invalid".to_owned());
     }
-    let patches = node_indices
-        .iter()
-        .copied()
-        .zip(translated_text.iter().cloned())
-        .collect::<Vec<_>>();
+    let mut patches = Vec::with_capacity(node_indices.len());
+    for (index, node_idx) in node_indices.iter().copied().enumerate() {
+        let start = byte_offsets[index] as usize;
+        let end = byte_offsets[index + 1] as usize;
+        if start > end
+            || !translations_utf8.is_char_boundary(start)
+            || !translations_utf8.is_char_boundary(end)
+        {
+            return Err("translation UTF-8 offsets split a scalar value".to_owned());
+        }
+        patches.push((node_idx, translations_utf8[start..end].to_owned()));
+    }
+
     let mut projection =
         ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
             .map_err(error_string)?;
