@@ -142,21 +142,25 @@ bool UiAiDocumentRuntime::ApplyAutofillValues(
   if (!IsActive())
     return false;
 
-  // Validate the renderer-local ids before queuing any value, so malformed
-  // Autofill payloads cannot partially update a form.
+  // Validate every renderer-local ID and node kind before queuing values,
+  // so stale or malformed Autofill payloads cannot partially update a form.
+  std::vector<uint32_t> node_indices;
+  node_indices.reserve(fill_data.size());
   for (const autofill::FormFieldData::FillData& field : fill_data) {
     const uint64_t renderer_id = field.renderer_id.GetUnsafeValue();
     if (renderer_id == 0 ||
         renderer_id - 1 > std::numeric_limits<uint32_t>::max()) {
       return false;
     }
+    node_indices.push_back(static_cast<uint32_t>(renderer_id - 1));
   }
+  if (!bindings_->ValidateAutofillTargets(node_indices))
+    return false;
 
-  for (const autofill::FormFieldData::FillData& field : fill_data) {
-    const uint32_t node_idx = static_cast<uint32_t>(
-        field.renderer_id.GetUnsafeValue() - 1);
+  for (size_t index = 0; index < fill_data.size(); ++index) {
     DispatchInputEvent(
-        node_idx, String::FromUtf8(base::UTF16ToUTF8(field.value)));
+        node_indices[index],
+        String::FromUtf8(base::UTF16ToUTF8(fill_data[index].value)));
   }
   return true;
 }
