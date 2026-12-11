@@ -290,7 +290,7 @@ impl RuntimeState {
         parsed: ParsedDocument,
         constraints: Constraints,
     ) -> Result<Self, RuntimeError> {
-        let bytes = write_runtime_base_sgbin(&parsed.document)
+        let bytes = write_sgbin(&parsed.document)
             .map_err(|error| RuntimeError::InvalidSgbin(format!("{error:?}")))?;
         let legacy_id_map = collect_id_map(&parsed.document);
         Self::new(
@@ -920,23 +920,6 @@ impl RuntimeState {
         }
         Ok(())
     }
-}
-
-fn write_runtime_base_sgbin(
-    document: &ResolvedDocument,
-) -> Result<Vec<u8>, crate::sgbin_writer::SgbinWriteError> {
-    // SGBIN v1 has no string signal value field. Runtime-only string slots are
-    // retained in RuntimeState but serialized as inert f32 placeholders; the
-    // type checker prevents them from binding to scene properties.
-    let mut base = document.clone();
-    for signal in &mut base.signals {
-        if signal.kind == SignalKind::String {
-            signal.kind = SignalKind::F32;
-            signal.current_value = 0.0;
-            signal.string_value = None;
-        }
-    }
-    write_sgbin(&base)
 }
 
 fn collect_id_map(document: &ResolvedDocument) -> LegacyIdMap {
