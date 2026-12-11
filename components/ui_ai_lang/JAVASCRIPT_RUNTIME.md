@@ -21,7 +21,7 @@ Install publishes window.__uiaiHost, evaluates legacy_dom_shim.js and installs w
 
 A conversion with ForceDeopt is not installed as a UI-AI page: Install returns false and the caller must keep Blink's original rendering/event path active. A conversion that only contains Approx diagnostics may be installed under the embedding's explicit quality policy.
 
-The binding attaches to the current LocalFrameView. Each JS mutation schedules one EnqueueStartOfLifecycleTask. Blink runs that task after WillStartLifecycleUpdate and before its style/layout/paint lifecycle phases. The task calls RuntimeState::commit_microtask_batch once for all queued mutations. If the batch changes geometry, the supplied FrameInvalidationCallback receives LayoutRequired; if it changes only compositor properties, it receives CompositorOnly. The embedding uses that callback to invalidate the relevant UI-AI layer/property state.
+The per-Window Oilpan supplement owns the binding and detaches it during LocalDOMWindow disposal. The binding attaches to the current LocalFrameView. Each JS mutation schedules one EnqueueStartOfLifecycleTask. Blink runs that task after WillStartLifecycleUpdate and before its style/layout/paint lifecycle phases. The task calls RuntimeState::commit_microtask_batch once for all queued mutations. If the batch changes geometry, the supplied FrameInvalidationCallback receives LayoutRequired; if it changes only compositor properties, it receives CompositorOnly. The embedding uses that callback to invalidate the relevant UI-AI layer/property state. The callback currently carries a serialized patch batch; the final renderer/compositor consumer still has to apply it to the UI-AI surface.
 
 Text changes require real Blink shaping/line-box metrics. The V8 adapter requests them through TextMeasureCallback before queueing the text mutation. If Blink cannot supply metrics, the setter throws and does not enqueue a partial text update. There is deliberately no character-count/average-width fallback.
 
@@ -64,7 +64,7 @@ Supported document lookups:
 - querySelector("[data-attribute]")
 - querySelector("[data-attribute=value]")
 
-The supported event listeners are click, input, change and submit. Pointer enter/leave/move can also be handled through the UI-AI event API.
+The supported event listeners are click, input, change and submit. Pointer enter/leave/move can also be handled through the UI-AI event API. For converted legacy controls, Blink's native input/change ingress currently resolves the control by its converted id; an element without an id does not get the same native value event route yet.
 
 Facade properties and operations:
 
@@ -90,11 +90,11 @@ Selectors that the shim cannot represent return null. They do not silently fall 
 
 ## Event direction
 
-The renderer forwards coordinates to UiAiV8Bindings::DispatchPointerEvent. RuntimeState hit-tests the committed LayoutResult, orders overlapping hits by z-index/depth, resolves the nearest ancestor action wrapper and appends the serialized event. The event batch is sent to registered JavaScript callbacks after the next lifecycle commit.
+For an active UI-AI document, Blink's EventHandler forwards real mouse/touch coordinates to UiAiDocumentRuntime. The legacy DOM hit-test/dispatch path is suppressed for that surface. RuntimeState hit-tests the committed LayoutResult, orders overlapping hits by z-index/depth, resolves the nearest ancestor action wrapper and appends the serialized event. Mouse leave and target transitions generate pointerleave/pointerenter. The event batch is sent to registered JavaScript callbacks after the next lifecycle commit.
 
-For input controls Blink calls DispatchInputEvent or DispatchChangeEvent with the scene node index and the current value. Form submission calls DispatchSubmit. Those ingress methods enqueue the event; they do not dispatch a synchronous synthetic DOM event.
+Blink's HTMLInputElement/TextControlElement hooks forward user-edited values by converted id into DispatchInputEvent/DispatchChangeEvent. HTMLFormElement intercepts a converted form with an id in PrepareForSubmission and queues DispatchSubmit instead of performing a second native navigation. The submit handler is delivered at the next lifecycle commit; the shim does not emulate a synchronous cancelable DOM SubmitEvent or native default-prevention/navigation semantics. Controls/forms without a mapped id stay on Blink's legacy path.
 
-The public ingress methods are ready for the embedding's EventHandler/input-control hooks. The base Blink EventHandler is not globally replaced by this crate; the embedder must route UI-AI surface events to these methods and keep the standard Blink path active for a ForceDeopt page.
+ForceDeopt pages never install the UI-AI runtime, so their normal Blink input/event path remains active. Input/accessibility/selection behavior for a fully native UI-AI surface still requires the separate renderer/accessibility integration described by the broader browser architecture.
 
 ## Examples
 
@@ -103,6 +103,6 @@ The public ingress methods are ready for the embedding's EventHandler/input-cont
 
 ## Tests and verification
 
-js_bridge.rs includes unit tests for pointer hit testing, action dispatch, compositor/layout dirty classification, single-layout microtask batching, class-state signal toggles, input/submit JSON serialization and display:none hit-test behavior.
+js_bridge.rs includes unit tests for pointer hit testing, action dispatch, compositor/layout dirty classification, single-layout microtask batching, transaction rollback, class-state geometry/compositor toggles, text metric failure/retry, pointerenter/leave transitions, input/submit JSON serialization and display:none hit-test behavior.
 
 These tests and the CXX/Chromium integration have not been compiled or run in a configured Chromium output directory in this task. The GN targets, generated CXX header, Oilpan frame lifecycle and V8 binding signatures must be built and tested in the fork before treating this branch as production-ready.
