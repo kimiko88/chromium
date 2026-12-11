@@ -2110,6 +2110,28 @@ mod tests {
     }
 
     #[test]
+    fn find_copy_and_translate_exports_have_valid_payloads() {
+        let bytes = test_scene();
+        let projection = projection(&bytes);
+
+        let find_json = projection.find_matches_json("nativa", true);
+        validate_json_object(&find_json).expect("find JSON object");
+        assert!(find_json.contains("\"byteStart\""));
+        assert!(find_json.contains("\"highlightRects\""));
+
+        let units_json = projection.extract_translatable_units_json();
+        validate_json_object(&format!("{{\"units\":{units_json}}}"))
+            .expect("translation units JSON");
+        assert!(units_json.contains("\"nodeIdx\""));
+
+        let copied = projection
+            .copy_selected_text_at((0.0, 0.0), (319.0, 28.0))
+            .expect("copy selection by coordinates");
+        assert!(copied.contains("Ricerca"));
+        assert!(copied.contains("nativa"));
+    }
+
+    #[test]
     fn unicode_case_insensitive_search_maps_accented_utf8_ranges() {
         let mut root = SceneNode::new(NodeKind::Col);
         root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(200.0)));
