@@ -25,6 +25,7 @@ mod ffi {
     struct RuntimeFrameResult {
         dirty_flag: u8,
         layout_generation: u64,
+        scene_updates_json: String,
         events_json: String,
     }
 
@@ -374,11 +375,68 @@ fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<ffi::RuntimeFrameRe
     let commit = runtime.state.commit_microtask_batch(|node_idx, _text| {
         metrics.get(&node_idx).copied()
     }).map_err(error_string)?;
+    let scene_updates_json = serialize_scene_updates(&runtime.state, &commit);
     Ok(ffi::RuntimeFrameResult {
         dirty_flag: commit.dirty as u8,
         layout_generation: commit.layout_generation,
+        scene_updates_json,
         events_json: runtime.state.drain_events_json(),
     })
+}
+
+fn serialize_scene_updates(
+    state: &ui_ai_lang::js_bridge::RuntimeState,
+    commit: &ui_ai_lang::js_bridge::FrameCommit,
+) -> String {
+    use ui_ai_lang::js_bridge::RuntimeValue;
+    use ui_ai_lang::PropertyValue;
+
+    let signals = commit.changed_signals.iter().filter_map(|index| {
+        let slot = state.signals().get(*index as usize)?;
+        let value = match slot.value() {
+            RuntimeValue::Bool(value) => value.to_string(),
+            RuntimeValue::F32(value) => value.to_string(),
+            RuntimeValue::String(value) => format!("\"{}\"", escape_json(&value)),
+        };
+        Some(format!(
+            "{{\"index\":{},\"name\":{},\"value\":{}}}",
+            index,
+            json_option(slot.name.as_deref()),
+            value,
+        ))
+    }).collect::<Vec<_>>().join(",");
+
+    let nodes = commit.changed_nodes.iter().map(|index| {
+        let patch = state.dynamic_patches().get(*index);
+        let info = state.get_node_info(*index);
+        let text = patch.and_then(|patch| patch.text.as_deref());
+        let value = patch.and_then(|patch| patch.value.as_deref());
+        let classes = patch.map(|patch| patch.classes.iter().map(|(name, enabled)| {
+            format!("\"{}\":{}", escape_json(name), enabled)
+        }).collect::<Vec<_>>().join(",")).unwrap_or_default();
+        let properties = patch.map(|patch| patch.properties.iter().map(|(key, value)| {
+            let encoded = match value {
+                PropertyValue::F32(value) => value.to_string(),
+                PropertyValue::Rgba(value) => format!("\"#{value:08x}\""),
+                PropertyValue::DimPair(a, b) => format!("[{a},{b}]"),
+                PropertyValue::String(value) => format!("\"{}\"", escape_json(value)),
+                PropertyValue::TokenRef(index) => index.to_string(),
+            };
+            format!("\"{}\":{}", key.source_name(), encoded)
+        }).collect::<Vec<_>>().join(",")).unwrap_or_default();
+        format!(
+            "{{\"nodeIdx\":{},\"id\":{},\"text\":{},\"value\":{},\"classes\":{{{}}},\"properties\":{{{}}}}}",
+            index,
+            json_option(info.as_ref().and_then(|item| item.id.as_deref())),
+            json_option(text),
+            json_option(value),
+            classes,
+            properties,
+        )
+    }).collect::<Vec<_>>().join(",");
+
+    format!("{{\"dirtyFlag\":{},\"layoutGeneration\":{},\"signals\":[{}],\"nodes\":[{}]}}",
+        commit.dirty as u8, commit.layout_generation, signals, nodes)
 }
 
 fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String {
