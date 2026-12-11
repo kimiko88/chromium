@@ -98,6 +98,16 @@ class UiAiDocumentHost final {
                                   uint64_t created_at_ms,
                                   uint64_t scene_fingerprint);
 
+  // The host checks the same 150 ms / requestIdleCallback hydration gate used
+  // by the renderer before flattening and persisting the effective scene.
+  bool SnapshotHydratedSceneIfReady(
+      const std::string& document_token,
+      const std::string& partition_key,
+      const std::string& pathname,
+      base::span<const uint8_t> effective_sgbin,
+      uint64_t now_ms,
+      uint64_t scene_fingerprint);
+
   bool MapPostHydrationSnapshot(const std::string& partition_key,
                                 const std::string& pathname);
   base::span<const uint8_t> mapped_snapshot() const;
