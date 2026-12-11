@@ -12,8 +12,8 @@
 
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
-#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/core/ui_ai/bridge.rs.h"
@@ -124,7 +124,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   bool is_legacy_page_ = false;
   bool commit_scheduled_ = false;
   bool frame_commit_task_enqueued_ = false;
-  raw_ptr<LocalFrameView> frame_view_ = nullptr;
+  WeakPersistent<LocalFrameView> frame_view_;
   base::WeakPtrFactory<UiAiV8Bindings> weak_factory_{this};
 };
 
