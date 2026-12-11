@@ -353,17 +353,27 @@ bool UiAiV8Bindings::ApplyAutofillValues(
     return false;
   }
 
-  std::vector<ui_ai::AutofillValue> patches;
-  patches.reserve(node_indices.size());
+  std::string packed_utf8;
+  std::vector<uint32_t> byte_offsets;
+  byte_offsets.reserve(values.size() + 1);
+  byte_offsets.push_back(0);
+  constexpr size_t kMaxPackedSize = std::numeric_limits<uint32_t>::max();
+
   try {
-    for (size_t index = 0; index < node_indices.size(); ++index) {
-      patches.push_back(
-          ui_ai::AutofillValue{node_indices[index], values[index].Utf8()});
+    for (const String& value : values) {
+      std::string utf8 = value.Utf8();
+      if (packed_utf8.size() > kMaxPackedSize ||
+          utf8.size() > kMaxPackedSize - packed_utf8.size()) {
+        return false;
+      }
+      packed_utf8.append(utf8);
+      byte_offsets.push_back(static_cast<uint32_t>(packed_utf8.size()));
     }
     ui_ai::runtime_apply_autofill(
         *runtime_,
-        rust::Slice<const ui_ai::AutofillValue>(patches.data(),
-                                                patches.size()));
+        rust::Slice<const uint32_t>(node_indices.data(), node_indices.size()),
+        ToRustStr(packed_utf8),
+        rust::Slice<const uint32_t>(byte_offsets.data(), byte_offsets.size()));
     commit_scheduled_ = true;
     ScheduleFrameCommit();
     return true;
