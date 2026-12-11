@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/uiai_engine/uiai_projection_adapter.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 
 namespace blink {
@@ -105,6 +106,38 @@ std::optional<UiAiPaintFrame> UiAiDocumentRuntime::BuildPaintFrame() const {
   if (!IsActive())
     return std::nullopt;
   return bindings_->BuildPaintFrame();
+}
+
+bool UiAiDocumentRuntime::BuildAXTreeUpdate(
+    ui::AXTreeUpdate* update) const {
+  if (!IsActive() || !update)
+    return false;
+  std::optional<std::string> json = bindings_->BuildAXTreeUpdateJson();
+  return json && uiai::BuildAXTreeUpdateFromJson(*json, update);
+}
+
+bool UiAiDocumentRuntime::BuildAutofillForms(
+    const GURL& document_url,
+    std::vector<autofill::FormData>* forms) const {
+  if (!IsActive() || !forms)
+    return false;
+  std::optional<std::string> json = bindings_->BuildAutofillFormsJson();
+  return json &&
+         uiai::BuildAutofillFormsFromJson(*json, document_url, forms);
+}
+
+bool UiAiDocumentRuntime::HandleCdpCommand(
+    const std::string& method,
+    const std::string& params_json,
+    std::string* response) {
+  if (!IsActive() || !response)
+    return false;
+  std::optional<std::string> json =
+      bindings_->HandleCdpCommand(method, params_json);
+  if (!json)
+    return false;
+  *response = std::move(*json);
+  return true;
 }
 
 std::array<uint32_t, 3> UiAiDocumentRuntime::ReadSharedFlags() const {
