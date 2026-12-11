@@ -99,7 +99,7 @@
 
   function makeEvent(nativeEvent) {
     const nodeIdx = Number(nativeEvent.nodeIdx);
-    const target = Number.isInteger(nodeIdx) && nodeIdx >= 0
+    const target = Number.isInteger(nodeIdx) && nodeIdx >= 0 && nodeIdx <= 0xffffffff
       ? getFacade(nodeIdx)
       : null;
     let defaultPrevented = false;
@@ -139,7 +139,10 @@
     const targets = [];
     if (nativeEvent.action != null) targets.push(String(nativeEvent.action));
     if (nativeEvent.id != null) targets.push(String(nativeEvent.id));
-    if (Number.isInteger(nativeEvent.nodeIdx)) targets.push("@node:" + nativeEvent.nodeIdx);
+    if (Number.isInteger(nativeEvent.nodeIdx) &&
+        nativeEvent.nodeIdx >= 0 && nativeEvent.nodeIdx <= 0xffffffff) {
+      targets.push("@node:" + nativeEvent.nodeIdx);
+    }
     targets.push("*");
 
     const seen = new Set();
