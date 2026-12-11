@@ -43,6 +43,7 @@ fn compositor_only_property(key: PropertyKey) -> bool {
         PropertyKey::Opacity | PropertyKey::Z |
         PropertyKey::TranslateX | PropertyKey::TranslateY |
         PropertyKey::Rotate | PropertyKey::Scale |
+        PropertyKey::Background | PropertyKey::Color | PropertyKey::Blend |
         PropertyKey::Clip | PropertyKey::Radius |
         PropertyKey::Shadow | PropertyKey::BackdropBlur)
 }
@@ -691,6 +692,23 @@ mod tests {
         let id = scene.insert_overlay(SceneNode::new(NodeKind::Box), vec![]).expect("insert");
         let mut replacement = SceneNode::new(NodeKind::Box);
         replacement.set_property(Property::literal(PropertyKey::Opacity, PropertyValue::F32(0.5)));
+        assert_eq!(
+            scene.update_overlay_with_invalidation(id, replacement).expect("update"),
+            SceneInvalidation::CompositorOnly
+        );
+    }
+
+    #[test]
+    fn background_and_color_overlay_updates_are_compositor_only() {
+        let bytes = base_tree();
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let mut scene = HybridScene::new(view);
+        let id = scene.insert_overlay(SceneNode::new(NodeKind::Box), vec![]).expect("insert");
+        let mut replacement = SceneNode::new(NodeKind::Box);
+        replacement.set_property(Property::literal(PropertyKey::Background,
+            PropertyValue::Rgba(0xff336699)));
+        replacement.set_property(Property::literal(PropertyKey::Color,
+            PropertyValue::Rgba(0xffffffff)));
         assert_eq!(
             scene.update_overlay_with_invalidation(id, replacement).expect("update"),
             SceneInvalidation::CompositorOnly
