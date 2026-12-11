@@ -198,6 +198,10 @@ bool UiaiPaintController::Replay(
     DecodedOp op;
     if (!DecodeOp(record, &op))
       return false;
+    if (op.data_offset > data.size() ||
+        op.data_len > data.size() - op.data_offset) {
+      return false;
+    }
     const SkRect bounds = ToRect(op);
     SkPaint paint;
     paint.setAntiAlias(true);
