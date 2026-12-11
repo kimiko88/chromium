@@ -44,6 +44,7 @@ pub enum SgbinParseError {
     InvalidThemeToken(u32),
     DuplicateNodeId,
     InvalidSignalValue,
+    InvalidSignalString(u32),
 }
 
 fn slice(bytes: &[u8], start: usize, len: usize) -> Result<&[u8], SgbinParseError> {
@@ -137,6 +138,7 @@ pub struct SignalView {
     pub source_signal: u32,
     pub params: [f32; 3],
     pub current_value: f32,
+    pub string_value: Option<&'a str>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeView<'a> {
@@ -214,6 +216,27 @@ impl<'a> SceneGraphView<'a> {
         let signal_bytes = prop_offset - signal_offset;
         if signal_bytes % SIGNAL_BYTES != 0 { return Err(SgbinParseError::InvalidSignalTable); }
         let signal_count = signal_bytes / SIGNAL_BYTES;
+        let mut signal_string_values: HashMap<u32, &'a str> = HashMap::new();
+        for descriptor in &strings {
+            let Some(rest) = descriptor.strip_prefix("\u{1f}UIAI_SIGNAL_STRING_V1|") else { continue; };
+            let fields: Vec<&str> = rest.split('|').collect();
+            if fields.len() != 2 {
+                return Err(SgbinParseError::InvalidSignalString(u32::MAX));
+            }
+            let signal_index = fields[0].parse::<u32>()
+                .map_err(|_| SgbinParseError::InvalidSignalString(u32::MAX))?;
+            let value_index = fields[1].parse::<u32>()
+                .map_err(|_| SgbinParseError::InvalidSignalString(signal_index))?;
+            if signal_index as usize >= signal_count {
+                return Err(SgbinParseError::InvalidSignalString(signal_index));
+            }
+            let value = *strings.get(value_index as usize)
+                .ok_or(SgbinParseError::InvalidStringIndex(value_index))?;
+            if signal_string_values.insert(signal_index, value).is_some() {
+                return Err(SgbinParseError::InvalidSignalString(signal_index));
+            }
+        }
+
         let mut signals = Vec::with_capacity(signal_count);
         for index in 0..signal_count {
             let offset = signal_offset + index * SIGNAL_BYTES;
@@ -226,10 +249,26 @@ impl<'a> SceneGraphView<'a> {
                 (kind == 1 && current_value != 0.0 && current_value != 1.0) {
                 return Err(SgbinParseError::InvalidSignalValue);
             }
+            let string_value = if kind == 3 {
+                if current_value != 0.0 {
+                    return Err(SgbinParseError::InvalidSignalValue);
+                }
+                Some(signal_string_values.remove(&(index as u32))
+                    .ok_or(SgbinParseError::InvalidSignalString(index as u32))?)
+            } else {
+                if signal_string_values.contains_key(&(index as u32)) {
+                    return Err(SgbinParseError::InvalidSignalString(index as u32));
+                }
+                None
+            };
             signals.push(SignalView {
                 kind, easing, source_signal: u32_at(bytes, offset + 4)?,
-                params, current_value,
+                params, current_value, string_value,
             });
+        }
+
+        if let Some((index, _)) = signal_string_values.into_iter().next() {
+            return Err(SgbinParseError::InvalidSignalString(index));
         }
 
         let prop_bytes = root_offset - prop_offset;
