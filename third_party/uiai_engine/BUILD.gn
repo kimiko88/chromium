@@ -28,7 +28,6 @@ source_set("uiai_document_host") {
   deps = [
     ":uiai_engine",
     ":uiai_paint_controller",
-    ":uiai_projection_adapter",
     "//base",
   ]
 }
@@ -72,6 +71,7 @@ test("uiai_engine_unittests") {
     ":uiai_document_host",
     ":uiai_engine",
     ":uiai_paint_controller",
+    ":uiai_projection_adapter",
     "//base",
     "//skia",
     "//testing/gtest",
