@@ -217,9 +217,10 @@ bool UiAiDocumentHost::BuildPaintBuffers(
     float viewport_width,
     float viewport_height,
     std::vector<uint8_t>* op_bytes,
-    std::vector<uint8_t>* data_bytes) const {
+    std::vector<uint8_t>* data_bytes) {
   if (!op_bytes || !data_bytes)
     return false;
+  ++layout_invocations_;
   try {
     const uiai::PaintBuffers buffers = uiai::emit_paint(
         rust::Slice<const uint8_t>(
@@ -232,6 +233,14 @@ bool UiAiDocumentHost::BuildPaintBuffers(
   } catch (const rust::Error&) {
     return false;
   }
+}
+
+bool UiAiDocumentHost::ApplyCompositorOnly(
+    base::span<const uint8_t> op_bytes,
+    base::span<const scoped_refptr<cc::Layer>> node_layers) const {
+  if (mode_ != DocumentMode::kSgbinFastPath)
+    return false;
+  return paint_controller_.ApplyCompositorOnly(op_bytes, node_layers);
 }
 
 std::vector<uint8_t> UiAiDocumentHost::RenderToSkPdf(
