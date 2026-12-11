@@ -78,6 +78,7 @@ class CORE_EXPORT UiAiV8Bindings final {
  private:
   UiAiV8Bindings(ScriptState*,
                  rust::Box<ui_ai::UiAiRuntime>,
+                 bool is_legacy_page,
                  TextMeasureCallback,
                  FrameInvalidationCallback);
 
@@ -119,6 +120,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   FrameInvalidationCallback frame_invalidation_;
   v8::Global<v8::Object> host_object_;
   v8::Global<v8::Function> event_batch_callback_;
+  bool is_legacy_page_ = false;
   bool commit_scheduled_ = false;
   bool frame_commit_task_enqueued_ = false;
   raw_ptr<LocalFrameView> frame_view_ = nullptr;
