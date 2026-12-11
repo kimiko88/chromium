@@ -44,6 +44,8 @@ struct TraitDefinition {
 #[derive(Clone, Debug)]
 pub struct ParsedDocument {
     pub document: ResolvedDocument,
+    /// Stable source names mapped to their SignalTable indices.
+    pub signal_names: BTreeMap<String, u32>,
 }
 
 struct Lexer<'a> { source: &'a str, offset: usize, tokens: Vec<Token> }
@@ -542,7 +544,7 @@ pub fn parse(source:&str)->Result<ParsedDocument,ParseError>{
     }
     let root=p.node(0)?;
     if !matches!(p.current().kind,TokenKind::Eof){return p.fail("unexpected tokens after root node");}
-    Ok(ParsedDocument{document:ResolvedDocument{root,theme:p.theme,signals:p.signals}})
+    Ok(ParsedDocument{document:ResolvedDocument{root,theme:p.theme,signals:p.signals},signal_names:p.signal_names})
 }
 
 pub fn check(parsed:ParsedDocument)->Result<ResolvedDocument,TypeError>{
