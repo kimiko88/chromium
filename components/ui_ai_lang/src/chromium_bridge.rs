@@ -267,6 +267,21 @@ impl UiAiModeStateMachine {
         site_policy_cache: &mut SitePolicyCache,
         now_ms: u64,
     ) -> &UiAiMode {
+        self.decide_with_force_deopt_count(
+            mime, enable_uiai_engine,
+            conversion_report.map(ConversionReport::force_deopt_count),
+            site_policy_cache, now_ms,
+        )
+    }
+
+    pub fn decide_with_force_deopt_count(
+        &mut self,
+        mime: &str,
+        enable_uiai_engine: bool,
+        force_deopt_count: Option<usize>,
+        site_policy_cache: &mut SitePolicyCache,
+        now_ms: u64,
+    ) -> &UiAiMode {
         self.engine_enabled = enable_uiai_engine;
         self.mode = match DocumentMime::parse(mime) {
             DocumentMime::NativeSgbin | DocumentMime::NativeSource => UiAiMode::SgbinFastPath,
@@ -277,8 +292,7 @@ impl UiAiModeStateMachine {
                     &self.origin, &self.pathname, now_ms,
                 ) == Some(SitePolicy::PreferBlink) {
                     UiAiMode::BlinkFallback(DeoptReason::PreferBlinkRecent)
-                } else if let Some(report) = conversion_report {
-                    let force_count = report.force_deopt_count();
+                } else if let Some(force_count) = force_deopt_count {
                     if force_count > 0 {
                         UiAiMode::BlinkFallback(DeoptReason::ForceDeopt {
                             issue_count: force_count,
