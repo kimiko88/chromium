@@ -1105,6 +1105,13 @@ fn convert_node(
             });
         }
     }
+    if !legacy.attributes.contains_key("class") && !legacy.classes.is_empty() {
+        node.props.push(Property {
+            key: PropertyKey::LegacyAttribute,
+            value: PropertyValue::String(format!("class={}", legacy.classes.join(" "))),
+            binding: BindingMode::Literal,
+        });
+    }
     if let Some(intrinsic) = &legacy.intrinsic_size {
         if !intrinsic.width.is_finite() || !intrinsic.height.is_finite() {
             ctx.issue(&selector, IssueSeverity::ForceDeopt, "Blink intrinsic measurement is not finite");
