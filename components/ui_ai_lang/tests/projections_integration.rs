@@ -93,7 +93,8 @@ fn login_article_snapshot() -> BlinkPageSnapshot {
         .attr("id", "remember-me")
         .attr("name", "remember")
         .attr("type", "checkbox")
-        .attr("checked", "");
+        .attr("checked", "")
+        .attr("disabled", "");
     let mut submit = measured_element("button", 140.0, 40.0)
         .attr("data-action", "login");
     submit.children.push(measured_text("Accedi", 56.0));
@@ -202,6 +203,13 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     ax.validate().expect("AX tree invariants");
     let ids = ax.nodes.iter().map(|node| node.id).collect::<std::collections::BTreeSet<_>>();
     assert!(ax.nodes.iter().all(|node| node.child_ids.iter().all(|child| ids.contains(child))));
+    for expected_role in ["main", "navigation", "article", "heading", "link"] {
+        assert!(
+            ax.nodes.iter().any(|node| node.role.as_str() == expected_role),
+            "missing AX role {expected_role}"
+        );
+    }
+    assert!(ax.nodes.iter().all(|node| node.role.as_str() != "spacer"));
     let image = ax.nodes.iter().find(|node| node.role.as_str() == "image").expect("image role");
     assert_eq!(image.name, "Architecture diagram");
     let button = ax.nodes.iter().find(|node| node.role.as_str() == "button")
@@ -210,6 +218,8 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     let checkbox = ax.nodes.iter().find(|node| node.role.as_str() == "checkBox")
         .expect("checkbox role");
     assert!(checkbox.checked, "checked state must come from the SignalTable");
+    assert!(checkbox.disabled, "disabled state must be projected into AX");
+    assert!(login.fields[2].disabled, "disabled state must be exposed to Autofill");
     let focused = ax.nodes.iter().find(|node| node.name == "username")
         .expect("username AX node");
     assert!(focused.focused);
