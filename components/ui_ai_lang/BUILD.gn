@@ -12,6 +12,7 @@ rust_static_library("ui_ai_lang") {
     "src/blink_wire.rs",
     "src/html_css_converter.rs",
     "src/hybrid_scene.rs",
+    "src/js_bridge.rs",
     "src/layout.rs",
     "src/lib.rs",
     "src/parser.rs",
