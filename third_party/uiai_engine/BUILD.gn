@@ -34,6 +34,8 @@ source_set("uiai_document_host") {
 
 source_set("uiai_paint_controller") {
   sources = [
+    "uiai_compositor_layer.cc",
+    "uiai_compositor_layer.h",
     "uiai_paint_controller.cc",
     "uiai_paint_controller.h",
   ]
