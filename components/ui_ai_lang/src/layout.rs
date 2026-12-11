@@ -687,18 +687,18 @@ pub(crate) fn compute_layout_nodes(
         let grid_intrinsic_height = grid_row_sizes.iter().sum::<f32>()
             + grid_row_gap * grid_rows.saturating_sub(1) as f32;
         let natural_w = if row {
-            child_w_sum + spacing * children.len().saturating_sub(1) as f32 + horizontal_padding
+            intrinsic_w.max(child_w_sum + spacing * children.len().saturating_sub(1) as f32) + horizontal_padding
         } else if column {
-            max_child_w + horizontal_padding
+            intrinsic_w.max(max_child_w) + horizontal_padding
         } else if is_grid {
             grid_intrinsic_width + horizontal_padding
         } else {
             intrinsic_w.max(max_child_w) + horizontal_padding
         };
         let natural_h = if row {
-            max_child_h + vertical_padding
+            intrinsic_h.max(max_child_h) + vertical_padding
         } else if column {
-            child_h_sum + spacing * children.len().saturating_sub(1) as f32 + vertical_padding
+            intrinsic_h.max(child_h_sum + spacing * children.len().saturating_sub(1) as f32) + vertical_padding
         } else if is_grid {
             grid_intrinsic_height + vertical_padding
         } else {
