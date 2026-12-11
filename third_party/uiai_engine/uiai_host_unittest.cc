@@ -66,7 +66,7 @@ TEST(UiAiCompositorLayerTest, RecordsRasterizedFrameIntoCcDisplayList) {
   std::vector<uint8_t> operations;
   AppendOp(&operations, 1, {2, 2, 10, 10}, EmptyValues(), 0xff0000ff);
 
-  ASSERT_TRUE(layer.UpdateFrame(operations, {}, 16.0f, 16.0f, 1.0f));
+  ASSERT_TRUE(layer.UpdateFrame(operations, {}, 16.0f, 16.0f, 1.0f, 1));
   ASSERT_TRUE(layer.has_frame());
   ASSERT_TRUE(layer.layer());
   EXPECT_EQ(layer.layer()->blend_mode(), SkBlendMode::kSrc);
@@ -92,7 +92,7 @@ TEST(UiAiCompositorLayerTest, FailedFrameKeepsLastCommittedImage) {
   UiAiCompositorLayer layer;
   std::vector<uint8_t> operations;
   AppendOp(&operations, 1, {0, 0, 16, 16}, EmptyValues(), 0x00ff00ff);
-  ASSERT_TRUE(layer.UpdateFrame(operations, {}, 16.0f, 16.0f, 1.0f));
+  ASSERT_TRUE(layer.UpdateFrame(operations, {}, 16.0f, 16.0f, 1.0f, 1));
 
   const std::array<uint8_t, 3> malformed = {1, 2, 3};
   EXPECT_FALSE(layer.UpdateFrame(malformed, {}, 16.0f, 16.0f, 1.0f));
@@ -382,7 +382,7 @@ TEST(UiaiPaintControllerTest, StrictCompositorReplayRejectsUnresolvedImages) {
   const std::vector<uint8_t> data = {'i', 'm', 'g'};
   AppendOp(&operations, 7, {0, 0, 16, 16}, EmptyValues(),
            0xffffffff, /*resource_id=*/0, /*data_offset=*/0,
-           /*data_len=*/data.size());
+           /*data_len=*/static_cast<uint32_t>(data.size()));
   auto surface = SkSurface::MakeRasterN32Premul(16, 16);
   ASSERT_TRUE(surface);
   EXPECT_FALSE(controller.Replay(
