@@ -1232,7 +1232,7 @@ impl AutofillFormProjection {
             .iter()
             .map(|field| {
                 format!(
-                    "{{\"nodeIdx\":{},\"rendererId\":{},\"id\":\"{}\",\"name\":\"{}\",\"inputKind\":\"{}\",\"placeholder\":\"{}\",\"value\":\"{}\",\"required\":{},\"disabled\":{},\"bounds\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}}}",
+                    "{{\"nodeIdx\":{},\"rendererId\":{},\"id\":\"{}\",\"name\":\"{}\",\"inputKind\":\"{}\",\"placeholder\":\"{}\",\"autocomplete\":\"{}\",\"value\":\"{}\",\"required\":{},\"disabled\":{},\"bounds\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}}}",
                     field.node_idx,
                     field.renderer_id,
                     json_escape(&field.id),
