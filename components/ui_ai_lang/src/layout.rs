@@ -291,6 +291,76 @@ fn from_view<'view, 'data>(view: &'view SceneGraphView<'data>) -> Result<Vec<Lay
     Ok(result)
 }
 
+
+fn layout_value_from_view_with_signals<'data>(
+    view: &SceneGraphView<'data>,
+    value: &PropertyValueView<'data>,
+    signal_overrides: &[(u32, f32)],
+) -> Result<Option<LayoutValue<'data>>, LayoutError> {
+    let signal_value = |index: u32| -> Result<f32, LayoutError> {
+        let signal = view.signals().get(index as usize).ok_or(LayoutError::InvalidProperty)?;
+        if signal.kind != 1 && signal.kind != 2 {
+            return Err(LayoutError::InvalidSignalKind);
+        }
+        Ok(signal_overrides.iter().rev().find(|(candidate, _)| *candidate == index)
+            .map(|(_, value)| *value).unwrap_or(signal.current_value))
+    };
+    match value {
+        PropertyValueView::SignalRef(index) => Ok(Some(LayoutValue::Number(signal_value(*index)?))),
+        PropertyValueView::Conditional { signal, value } => {
+            if signal_value(*signal)? == 0.0 { return Ok(None); }
+            layout_value_from_view_with_signals(view, value, signal_overrides)
+        }
+        PropertyValueView::TokenRef(index) => {
+            let value = view.resolve_theme_token(*index).ok_or(LayoutError::InvalidProperty)?;
+            layout_value_from_view_with_signals(view, &value, signal_overrides)
+        }
+        _ => layout_value_from_view(view, value),
+    }
+}
+
+fn layout_value_from_owned<'data>(
+    view: &SceneGraphView<'data>,
+    value: &'data PropertyValue,
+) -> Result<Option<LayoutValue<'data>>, LayoutError> {
+    match value {
+        PropertyValue::F32(value) => Ok(Some(LayoutValue::Number(*value))),
+        PropertyValue::DimPair(a, b) => Ok(Some(LayoutValue::Pair(*a, *b))),
+        PropertyValue::String(value) => Ok(Some(LayoutValue::Text(value.as_str()))),
+        PropertyValue::TokenRef(index) => {
+            let resolved = view.resolve_theme_token(*index).ok_or(LayoutError::InvalidProperty)?;
+            layout_value_from_view(view, &resolved)
+        }
+        PropertyValue::Rgba(_) => Ok(None),
+    }
+}
+
+/// Compute a frame against immutable SGBIN plus a borrowed list of dynamic
+/// property overrides and signal values. The base byte buffer is never changed.
+pub(crate) fn compute_layout_with_overrides<'data>(
+    view: &'data SceneGraphView<'data>,
+    property_overrides: &'data [(usize, PropertyKey, PropertyValue)],
+    signal_overrides: &'data [(u32, f32)],
+    constraints: Constraints,
+) -> Result<LayoutResult, LayoutError> {
+    let mut nodes = Vec::with_capacity(view.nodes().len());
+    for (index, node) in view.nodes().iter().enumerate() {
+        let mut props = Vec::new();
+        for prop in view.properties_for(node) {
+            let Some(value) = layout_value_from_view_with_signals(view, &prop.value, signal_overrides)? else { continue; };
+            props.push(LayoutProperty { key: prop.key, value });
+        }
+        for (target, key, value) in property_overrides.iter().filter(|(target, _, _)| *target == index) {
+            let Some(value) = layout_value_from_owned(view, value)? else { continue; };
+            props.retain(|property| property.key != *key);
+            props.push(LayoutProperty { key: *key, value });
+            let _ = target;
+        }
+        nodes.push(LayoutNode { kind: node.kind, props, children: node.children.clone() });
+    }
+    compute_layout_nodes(&nodes, constraints)
+}
+
 pub fn compute_layout(view: &SceneGraphView<'_>, constraints: Constraints) -> Result<LayoutResult, LayoutError> {
     let nodes = from_view(view)?;
     compute_layout_nodes(&nodes, constraints)
