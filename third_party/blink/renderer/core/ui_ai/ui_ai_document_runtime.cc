@@ -93,6 +93,10 @@ bool UiAiDocumentRuntime::RequiresBlinkFallback() const {
   return !bindings_ || bindings_->RequiresBlinkFallback();
 }
 
+uint64_t UiAiDocumentRuntime::PaintGeneration() const {
+  return bindings_ ? bindings_->PaintGeneration() : 0;
+}
+
 std::optional<UiAiPaintFrame> UiAiDocumentRuntime::BuildPaintFrame() const {
   if (!IsActive())
     return std::nullopt;
