@@ -601,7 +601,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             PropertyKey::Fit|PropertyKey::InputKind|PropertyKey::Name|PropertyKey::Placeholder|
             PropertyKey::Alt|PropertyKey::Action|PropertyKey::Border|PropertyKey::Shadow|
             PropertyKey::PathData|PropertyKey::FormMethod|PropertyKey::Blend|
-            PropertyKey::OnClick|PropertyKey::OnHover|PropertyKey::Display=>
+            PropertyKey::OnClick|PropertyKey::OnHover=>
                 matches!(&p.value,PropertyValue::String(_)),
             _=>matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(_)|PropertyValue::Rgba(_)),
         }};
@@ -615,6 +615,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             PropertyKey::InputKind=>string_value.is_some_and(|v|["text","email","password","number","checkbox"].contains(&v)),
             PropertyKey::FormMethod=>string_value.is_some_and(|v|["get","post"].contains(&v)),
             PropertyKey::Blend=>string_value.is_some_and(|v|["normal","multiply","screen"].contains(&v)),
+            PropertyKey::Display=>string_value.is_some_and(|v|["none","block","row","col","flex","grid"].contains(&v)),
             PropertyKey::Display=>string_value.is_some_and(|v|["none","block","row","col","flex","grid"].contains(&v)),
             PropertyKey::Role=>string_value.is_some_and(|v|["main","nav","header","footer","section","article","aside","list","item"].contains(&v)),
             _=>true,
