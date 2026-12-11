@@ -1109,16 +1109,49 @@ fn validate_signal_value(signal: &Signal, value: &RuntimeValue, index: u32) -> R
 }
 
 fn validate_runtime_property(key: PropertyKey, value: &PropertyValue) -> Result<(), RuntimeError> {
-    match value {
-        PropertyValue::F32(value) if !value.is_finite() =>
-            Err(RuntimeError::InvalidPropertyValue(key)),
-        PropertyValue::DimPair(a, b) if !a.is_finite() || !b.is_finite() =>
-            Err(RuntimeError::InvalidPropertyValue(key)),
-        PropertyValue::String(value) if key == PropertyKey::Display &&
-            !matches!(value.as_str(), "none" | "block" | "row" | "col" | "flex" | "grid") =>
-            Err(RuntimeError::InvalidPropertyValue(key)),
-        _ => Ok(()),
-    }
+    let valid = match value {
+        PropertyValue::F32(number) => {
+            number.is_finite() && !matches!(key,
+                PropertyKey::Background | PropertyKey::Color |
+                PropertyKey::Name | PropertyKey::Placeholder | PropertyKey::Alt |
+                PropertyKey::Action | PropertyKey::OnClick | PropertyKey::OnHover |
+                PropertyKey::Display | PropertyKey::Direction | PropertyKey::Pack |
+                PropertyKey::Align | PropertyKey::Anchor | PropertyKey::Fit |
+                PropertyKey::InputKind | PropertyKey::FormMethod | PropertyKey::Blend |
+                PropertyKey::Role | PropertyKey::TextAs | PropertyKey::PathData |
+                PropertyKey::GridColumns | PropertyKey::GridRows |
+                PropertyKey::Border | PropertyKey::Shadow | PropertyKey::Clip)
+                && (key != PropertyKey::Opacity || (0.0..=1.0).contains(number))
+        }
+        PropertyValue::Rgba(_) =>
+            matches!(key, PropertyKey::Background | PropertyKey::Color),
+        PropertyValue::DimPair(a, b) =>
+            a.is_finite() && b.is_finite() &&
+                matches!(key, PropertyKey::Pad | PropertyKey::Offset | PropertyKey::View),
+        PropertyValue::String(value) => match key {
+            PropertyKey::Display =>
+                matches!(value.as_str(), "none" | "block" | "row" | "col" | "flex" | "grid"),
+            PropertyKey::Direction => matches!(value.as_str(), "row" | "col"),
+            PropertyKey::Pack => matches!(value.as_str(), "start" | "center" | "end" | "between" | "around" | "evenly"),
+            PropertyKey::Align => matches!(value.as_str(), "start" | "center" | "end" | "stretch" | "baseline" |
+                "top_left" | "top_center" | "top_right" | "center_left" | "center_right" |
+                "bottom_left" | "bottom_center" | "bottom_right"),
+            PropertyKey::Anchor => matches!(value.as_str(), "top_left" | "top_right" | "bottom_left" | "bottom_right" | "center"),
+            PropertyKey::Fit => matches!(value.as_str(), "cover" | "contain" | "fill"),
+            PropertyKey::InputKind => matches!(value.as_str(), "text" | "email" | "password" | "number" | "checkbox"),
+            PropertyKey::FormMethod => matches!(value.as_str(), "get" | "post"),
+            PropertyKey::Blend => matches!(value.as_str(), "normal" | "multiply" | "screen"),
+            PropertyKey::Pad | PropertyKey::Offset | PropertyKey::GridColumns | PropertyKey::GridRows |
+            PropertyKey::Name | PropertyKey::Placeholder | PropertyKey::Alt | PropertyKey::Action |
+            PropertyKey::OnClick | PropertyKey::OnHover | PropertyKey::Role | PropertyKey::TextAs |
+            PropertyKey::PathData | PropertyKey::Border | PropertyKey::Shadow | PropertyKey::Clip |
+            PropertyKey::FontWeight | PropertyKey::TextAlign => true,
+            _ => false,
+        },
+        PropertyValue::TokenRef(_) => matches!(key, PropertyKey::Background | PropertyKey::Color |
+            PropertyKey::Gap | PropertyKey::Pad | PropertyKey::Radius | PropertyKey::FontSize),
+    };
+    if valid { Ok(()) } else { Err(RuntimeError::InvalidPropertyValue(key)) }
 }
 
 fn absolute_layout_boxes(layout: &LayoutResult, nodes: &[NodeRuntimeInfo]) -> Vec<LayoutBox> {
