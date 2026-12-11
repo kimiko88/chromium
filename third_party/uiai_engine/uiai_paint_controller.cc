@@ -319,6 +319,10 @@ bool UiaiPaintController::Replay(
         break;
       }
       case 8: {  // PushLayer
+        // PaintOp v1 carries z for the future sibling-order compositor, but
+        // this SkCanvas replay preserves tree order only.
+        if (require_complete_output && op.values[0] != 0.0f)
+          return false;
         paint.setAlphaf(std::clamp(op.values[1], 0.0f, 1.0f));
         canvas->saveLayer(&bounds, &paint);
         state_stack.Push(/*matching PopLayer=*/9);
