@@ -29,6 +29,14 @@ mod ffi {
         events_json: String,
     }
 
+    struct RuntimePaintFrame {
+        ops: Vec<u8>,
+        data: Vec<u8>,
+        record_size: u32,
+        content_width: f32,
+        content_height: f32,
+    }
+
     extern "Rust" {
         type UiAiRuntime;
 
@@ -95,6 +103,7 @@ mod ffi {
         fn runtime_dispatch_change(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<()>;
         fn runtime_dispatch_submit(runtime: &mut UiAiRuntime, node_idx: u32) -> Result<()>;
         fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<RuntimeFrameResult>;
+        fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<RuntimePaintFrame>;
         fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String;
     }
 }
@@ -501,6 +510,23 @@ fn serialize_scene_updates(
 
     format!("{{\"dirtyFlag\":{},\"layoutGeneration\":{},\"signals\":[{}],\"nodes\":[{}]}}",
         commit.dirty as u8, commit.layout_generation, signals, nodes)
+}
+
+fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<ffi::RuntimePaintFrame, String> {
+    let stream = runtime.state.emit_paint_stream().map_err(error_string)?;
+    let root = runtime.state.layout_result().boxes.first()
+        .ok_or_else(|| "UI-AI scene has no root layout box".to_owned())?;
+    if !root.width.is_finite() || !root.height.is_finite() ||
+        root.width <= 0.0 || root.height <= 0.0 {
+        return Err("UI-AI root layout has an empty or invalid extent".to_owned());
+    }
+    Ok(ffi::RuntimePaintFrame {
+        ops: stream.operation_wire_bytes().to_vec(),
+        data: stream.data_bytes().to_vec(),
+        record_size: 100,
+        content_width: root.width,
+        content_height: root.height,
+    })
 }
 
 fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String {
