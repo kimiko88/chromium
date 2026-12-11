@@ -225,6 +225,8 @@ pub struct ConvertedPage {
     pub source_text: String,
     pub legacy_id_map: BTreeMap<String, u32>,
     pub class_state_map: ClassStateMap,
+    /// Stable converter-generated state identifiers mapped to SignalTable indices.
+    pub signal_names: BTreeMap<String, u32>,
     pub report: ConversionReport,
     pub deopt_score: u32,
 }
@@ -1285,7 +1287,9 @@ fn finalize(
     }).fold(0u32, u32::saturating_add);
     Ok(ConvertedPage {
         resolved, sgbin, source_text, legacy_id_map,
-        class_state_map: context.class_state_map, report: context.report, deopt_score,
+        class_state_map: context.class_state_map,
+        signal_names: context.state_signals.into_iter().collect(),
+        report: context.report, deopt_score,
     })
 }
 
