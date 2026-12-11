@@ -101,6 +101,18 @@ class UiAiDocumentHost final {
                          std::vector<uint8_t>* op_bytes,
                          std::vector<uint8_t>* data_bytes);
 
+  bool PrepareFrame(const std::string& document_token,
+                    base::span<const uint8_t> effective_sgbin,
+                    float viewport_width,
+                    float viewport_height,
+                    std::vector<uint8_t>* op_bytes,
+                    std::vector<uint8_t>* data_bytes);
+
+  bool UpdateCompositorOnly(
+      const std::string& document_token,
+      base::span<const uiai::SignalOverride> signal_overrides,
+      base::span<const scoped_refptr<cc::Layer>> node_layers);
+
   bool ApplyCompositorOnly(
       base::span<const uint8_t> op_bytes,
       base::span<const scoped_refptr<cc::Layer>> node_layers) const;
