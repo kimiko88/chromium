@@ -335,6 +335,19 @@ bool UiAiV8Bindings::RequiresBlinkFallback() const {
   return deopt_requested_ || ui_ai::runtime_requires_blink_fallback(*runtime_);
 }
 
+bool UiAiV8Bindings::UpdateViewportConstraints(float width, float height) {
+  if (RequiresBlinkFallback() || !std::isfinite(width) ||
+      !std::isfinite(height) || width <= 0.0f || height <= 0.0f) {
+    return false;
+  }
+  try {
+    ui_ai::runtime_update_viewport(*runtime_, width, height);
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 uint64_t UiAiV8Bindings::PaintGeneration() const {
   return ui_ai::runtime_paint_generation(*runtime_);
 }
