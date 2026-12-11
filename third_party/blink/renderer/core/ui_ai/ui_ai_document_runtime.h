@@ -59,9 +59,13 @@ class CORE_EXPORT UiAiDocumentRuntime final
   void DispatchInputEvent(uint32_t node_idx, const String& value);
   void DispatchChangeEvent(uint32_t node_idx, const String& value);
   void DispatchSubmit(uint32_t node_idx);
-  bool DispatchInputForLegacyId(const String& id, const String& value);
-  bool DispatchChangeForLegacyId(const String& id, const String& value);
-  bool DispatchSubmitForLegacyId(const String& id);
+  bool DispatchInputForLegacyControl(const String& id,
+                                     const String& name,
+                                     const String& value);
+  bool DispatchChangeForLegacyControl(const String& id,
+                                      const String& name,
+                                      const String& value);
+  bool DispatchSubmitForLegacyForm(const String& id, const String& name);
 
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
 
