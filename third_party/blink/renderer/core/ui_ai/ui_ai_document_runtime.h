@@ -68,10 +68,12 @@ class CORE_EXPORT UiAiDocumentRuntime final
   void Dispose();
   void Trace(Visitor* visitor) const override;
 
- private:
+  // Public for MakeGarbageCollected; construction is still restricted to
+  // the supplement's static From() factory by normal call-site discipline.
   explicit UiAiDocumentRuntime(LocalDOMWindow& window)
       : Supplement<LocalDOMWindow>(window) {}
 
+ private:
   bool Install(std::unique_ptr<UiAiV8Bindings>,
                const String& legacy_dom_shim_source);
 
