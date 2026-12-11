@@ -1636,4 +1636,55 @@ mod tests {
         assert_eq!(commit.dirty, DirtyFlag::LayoutRequired);
         assert_eq!(state.dispatch_pointer_event(10.0, 5.0, PointerEventKind::Click), Some(2));
     }
+
+    
+    #[test]
+    fn compositor_properties_do_not_invalidate_layout() {
+        for key in [
+            PropertyKey::Opacity, PropertyKey::Z,
+            PropertyKey::TranslateX, PropertyKey::TranslateY,
+            PropertyKey::Rotate, PropertyKey::Scale,
+            PropertyKey::Background, PropertyKey::Color,
+            PropertyKey::Blend, PropertyKey::Radius,
+            PropertyKey::Shadow, PropertyKey::BackdropBlur, PropertyKey::Clip,
+        ] {
+            assert_eq!(classify_property(key), DirtyFlag::CompositorOnly, "{key:?}");
+        }
+        for key in [
+            PropertyKey::Width, PropertyKey::Height, PropertyKey::MinWidth,
+            PropertyKey::Gap, PropertyKey::Pad, PropertyKey::Display,
+            PropertyKey::FontSize, PropertyKey::Lines,
+        ] {
+            assert_eq!(classify_property(key), DirtyFlag::LayoutRequired, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn hit_test_bubbles_action_from_interaction_wrapper() {
+        let mut wrapper = SceneNode::new(NodeKind::Interact);
+        wrapper.set_property(Property::literal(
+            PropertyKey::Width, PropertyValue::F32(40.0),
+        ));
+        wrapper.set_property(Property::literal(
+            PropertyKey::Height, PropertyValue::F32(30.0),
+        ));
+        wrapper.set_property(Property::literal(
+            PropertyKey::Action, PropertyValue::String("save".into()),
+        ));
+        let mut button = SceneNode::new(NodeKind::Button);
+        button.id = Some("save-button".into());
+        button.set_property(Property::literal(
+            PropertyKey::Width, PropertyValue::F32(40.0),
+        ));
+        button.set_property(Property::literal(
+            PropertyKey::Height, PropertyValue::F32(30.0),
+        ));
+        wrapper.children.push(button);
+
+        let mut state = runtime(ResolvedDocument::new(wrapper), &[], Constraints::default());
+        assert_eq!(state.dispatch_pointer_event(5.0, 5.0, PointerEventKind::Click), Some(1));
+        let event = state.drain_events().pop().expect("click event");
+        assert_eq!(event.id.as_deref(), Some("save-button"));
+        assert_eq!(event.action.as_deref(), Some("save"));
+    }
 }
