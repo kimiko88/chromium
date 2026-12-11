@@ -10,12 +10,14 @@ rust_static_library("ui_ai_lang") {
   build_native_rust_unit_tests = true
   sources = [
     "src/blink_wire.rs",
+    "src/chromium_bridge.rs",
     "src/html_css_converter.rs",
     "src/hybrid_scene.rs",
     "src/js_bridge.rs",
     "src/layout.rs",
     "src/lib.rs",
     "src/parser.rs",
+    "src/paint_emitter.rs",
     "src/sgbin.rs",
     "src/sgbin_writer.rs",
   ]
