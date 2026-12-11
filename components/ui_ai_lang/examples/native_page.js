@@ -1,16 +1,25 @@
-// UI-AI native page: the scene graph is created from canonical UI-AI source.
+// UI-AI native page: source is native_page.uiai.
 (() => {
   "use strict";
 
   let count = Number(uiai.signals.get("count") ?? 0);
+  let detailsVisible = Number(uiai.signals.get("detailsOpacity") ?? 0) > 0.5;
 
   const renderCount = (value) => {
     count = Number(value);
     uiai.nodes.setText("counter", String(count));
   };
 
+  const setDetailsVisible = (visible) => {
+    detailsVisible = Boolean(visible);
+    uiai.signals.set("detailsOpacity", detailsVisible ? 1 : 0);
+  };
+
   // Signal subscriptions are delivered after RuntimeState commits a frame batch.
   uiai.signals.subscribe("count", renderCount);
+  uiai.signals.subscribe("detailsOpacity", (value) => {
+    detailsVisible = Number(value) > 0.5;
+  });
   renderCount(count);
 
   uiai.on("increment", "click", () => {
@@ -26,8 +35,7 @@
   });
 
   uiai.on("toggle-details", "click", () => {
-    const visible = Boolean(uiai.signals.get("detailsVisible"));
-    uiai.signals.set("detailsVisible", !visible);
+    setDetailsVisible(!detailsVisible);
   });
 
   // Layout reads the most recently committed LayoutResult; no DOM measurement.
