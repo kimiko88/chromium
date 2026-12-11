@@ -7,6 +7,7 @@
     #counter-panel { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #f0f0f0; border-radius: 12px; }
     #counter-actions { display: flex; gap: 8px; }
     #counter { width: 44px; height: 24px; opacity: 1; }
+    #counter.highlight { background-color: #ffe08a; }
     #profile-form { display: flex; flex-direction: column; gap: 8px; }
     [data-role="status"] { padding: 8px; background: #e7eefb; }
   </style>
@@ -21,10 +22,10 @@
         <button id="reset" data-on-click="reset">Reset</button>
       </div>
     </section>
-    <form id="profile-form">
+    <form id="profile-form" action="" method="post">
       <label for="display-name">Display name</label>
       <input id="display-name" name="displayName" value="">
-      <button id="save-profile" type="submit">Save</button>
+      <button id="save-profile" type="submit" data-on-click="save-profile">Save</button>
     </form>
     <div data-role="status">Ready</div>
   </main>
