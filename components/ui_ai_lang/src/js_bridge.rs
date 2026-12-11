@@ -222,6 +222,7 @@ struct NodeRuntimeInfo {
     depth: usize,
     condition_signals: BTreeMap<String, u32>,
     z_index: f32,
+    display: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -590,10 +591,11 @@ impl RuntimeState {
 
     pub fn dispatch_pointer_event(&mut self, x: f32, y: f32, kind: PointerEventKind) -> Option<usize> {
         if !x.is_finite() || !y.is_finite() { return None; }
-        let target = self.hit_test(x, y);
+        let previous_hover = self.hovered_node;
+        let hit_target = if kind == PointerEventKind::Leave { None } else { self.hit_test(x, y) };
         if matches!(kind, PointerEventKind::Move | PointerEventKind::Enter | PointerEventKind::Leave) {
-            if let Some(previous) = self.hovered_node {
-                if Some(previous) != target {
+            if let Some(previous) = previous_hover {
+                if Some(previous) != hit_target {
                     if let Some(signal) = self.nodes[previous].condition_signals.get("hover").copied() {
                         self.pending.push_back(Mutation::SetSignal {
                             index: signal, value: RuntimeValue::Bool(false),
@@ -601,8 +603,8 @@ impl RuntimeState {
                     }
                 }
             }
-            if let Some(current) = target {
-                if Some(current) != self.hovered_node {
+            if let Some(current) = hit_target {
+                if Some(current) != previous_hover {
                     if let Some(signal) = self.nodes[current].condition_signals.get("hover").copied() {
                         self.pending.push_back(Mutation::SetSignal {
                             index: signal, value: RuntimeValue::Bool(true),
@@ -610,25 +612,39 @@ impl RuntimeState {
                     }
                 }
             }
-            self.hovered_node = target;
+            self.hovered_node = hit_target;
         }
-        let Some(node_idx) = target else { return None; };
-        let node = &self.nodes[node_idx];
-        let action = match kind {
-            PointerEventKind::Click => node.on_click.as_ref().or(node.action.as_ref()),
-            _ => node.on_hover.as_ref(),
-        };
-        if action.is_some() {
+
+        let target = if kind == PointerEventKind::Leave { previous_hover } else { hit_target };
+        let Some(hit_node_idx) = target else { return None; };
+        // Bubble to the nearest scene node carrying the requested handler. The
+        // target's ID/name are retained even when the action lives on an
+        // interaction wrapper inserted by the HTML converter.
+        let mut action_owner = Some(hit_node_idx);
+        let mut action = None;
+        while let Some(index) = action_owner {
+            let node = &self.nodes[index];
+            action = match kind {
+                PointerEventKind::Click => node.on_click.as_ref().or(node.action.as_ref()),
+                _ => node.on_hover.as_ref(),
+            };
+            if action.is_some() { break; }
+            action_owner = node.parent;
+        }
+        if let Some(action) = action {
+            let target_node = &self.nodes[hit_node_idx];
             self.events.push_back(BridgeEvent {
                 event_type: kind.event_name().into(),
-                node_idx,
-                id: node.id.clone(),
-                action: action.cloned(),
-                name: node.name.clone(),
+                node_idx: hit_node_idx,
+                id: target_node.id.clone().or_else(|| {
+                    action_owner.and_then(|owner| self.nodes[owner].id.clone())
+                }),
+                action: Some(action.clone()),
+                name: target_node.name.clone(),
                 value: Some(format!("{x},{y}")),
             });
         }
-        Some(node_idx)
+        Some(hit_node_idx)
     }
 
     pub fn dispatch_input_event(&mut self, node_idx: usize, new_value: impl Into<String>) -> Result<(), RuntimeError> {
@@ -673,14 +689,18 @@ impl RuntimeState {
     fn hit_test(&self, x: f32, y: f32) -> Option<usize> {
         let mut best: Option<(usize, f32, usize)> = None;
         for (index, rect) in self.absolute_boxes.iter().enumerate() {
-            if !self.nodes.get(index).is_some_and(|node| is_visible_node(node, &self.dynamic_patches, index)) {
+            if !is_visible_node(&self.nodes, &self.dynamic_patches, index) {
                 continue;
             }
             if rect.width <= 0.0 || rect.height <= 0.0 ||
                 x < rect.x || y < rect.y || x > rect.x + rect.width || y > rect.y + rect.height {
                 continue;
             }
-            let candidate = (index, self.nodes[index].z_index, self.nodes[index].depth);
+            let z_index = self.dynamic_patches.get(index)
+                .and_then(|patch| patch.properties.get(&PropertyKey::Z))
+                .and_then(|value| match value { PropertyValue::F32(value) => Some(*value), _ => None })
+                .unwrap_or(self.nodes[index].z_index);
+            let candidate = (index, z_index, self.nodes[index].depth);
             let replace = best.map(|current| {
                 candidate.1 > current.1 ||
                     (candidate.1 == current.1 && candidate.2 > current.2) ||
@@ -703,6 +723,16 @@ impl RuntimeState {
         }
         Ok(())
     }
+}
+
+fn collect_id_map(document: &ResolvedDocument) -> LegacyIdMap {
+    let mut map = BTreeMap::new();
+    for (index, node) in resolved_nodes(document).into_iter().enumerate() {
+        if let Some(id) = &node.id {
+            map.insert(id.clone(), index as u32);
+        }
+    }
+    map
 }
 
 fn count_nodes(document: &ResolvedDocument) -> usize {
@@ -765,6 +795,7 @@ fn build_node_runtime_info(document: &ResolvedDocument) -> Vec<NodeRuntimeInfo> 
             depth,
             condition_signals,
             z_index,
+            display: get_string(PropertyKey::Display),
         });
         for child in node.children.iter().rev() {
             pending.push((child, Some(index), depth + 1));
@@ -840,13 +871,16 @@ fn absolute_layout_boxes(layout: &LayoutResult, nodes: &[NodeRuntimeInfo]) -> Ve
     result
 }
 
-fn is_visible_node(node: &NodeRuntimeInfo, patches: &DynamicPatchTable, node_idx: usize) -> bool {
-    if patches.get(node_idx).and_then(|patch| patch.properties.get(&PropertyKey::Display))
-        .is_some_and(|value| matches!(value, PropertyValue::String(display) if display == "none")) {
-        return false;
+fn is_visible_node(nodes: &[NodeRuntimeInfo], patches: &DynamicPatchTable, node_idx: usize) -> bool {
+    let mut current = Some(node_idx);
+    while let Some(index) = current {
+        let Some(node) = nodes.get(index) else { return false; };
+        let display = patches.get(index).and_then(|patch| patch.properties.get(&PropertyKey::Display))
+            .and_then(|value| match value { PropertyValue::String(value) => Some(value.as_str()), _ => None })
+            .or(node.display.as_deref());
+        if display == Some("none") { return false; }
+        current = node.parent;
     }
-    // A runtime-hidden ancestor suppresses its descendants for hit testing.
-    let _ = node;
     true
 }
 
