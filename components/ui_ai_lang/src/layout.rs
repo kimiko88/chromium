@@ -825,7 +825,7 @@ pub(crate) fn compute_layout_nodes(
         } else {
             // Compositor wrappers and vector groups are layout-transparent;
             // their children share the wrapper's content origin.
-            for child in children {
+            for child in &children {
                 let (child_width, child_height) = sizes[*child];
                 boxes[*child] = LayoutBox {
                     node_index: *child, x: pad_left, y: pad_top,
