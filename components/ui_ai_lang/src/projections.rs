@@ -1126,42 +1126,80 @@ pub struct AXTreeUpdateProjection {
 
 impl AXTreeUpdateProjection {
     pub fn validate(&self) -> Result<(), ProjectionError> {
-        let ids = self.nodes.iter().map(|node| node.id).collect::<BTreeSet<_>>();
-        if !ids.contains(&self.root_id) || self.nodes.first().map(|node| node.id) != Some(self.root_id) {
-            return Err(ProjectionError::InvalidDocument("AX root_id is not the first emitted node".into()));
+        let mut nodes_by_id = BTreeMap::new();
+        for node in &self.nodes {
+            if node.id <= 0 || nodes_by_id.insert(node.id, node).is_some() {
+                return Err(ProjectionError::InvalidDocument(
+                    "AX node ids must be positive and unique".into(),
+                ));
+            }
         }
-        let root = self.nodes.first().expect("root presence was checked");
+        if !nodes_by_id.contains_key(&self.root_id)
+            || self.nodes.first().map(|node| node.id) != Some(self.root_id)
+        {
+            return Err(ProjectionError::InvalidDocument(
+                "AX root_id is not the first emitted node".into(),
+            ));
+        }
+        let root = nodes_by_id
+            .get(&self.root_id)
+            .expect("root presence was checked");
         if root.role != AXRole::RootWebArea || root.parent_id.is_some() {
-            return Err(ProjectionError::InvalidDocument("AX root must be parentless RootWebArea".into()));
+            return Err(ProjectionError::InvalidDocument(
+                "AX root must be a parentless RootWebArea".into(),
+            ));
         }
-        let by_id = self.nodes.iter().map(|node| (node.id, node)).collect::<BTreeMap<_, _>>();
+
         let mut parents = BTreeMap::<i32, i32>::new();
         for node in &self.nodes {
             for child in &node.child_ids {
-                if !ids.contains(child) {
-                    return Err(ProjectionError::InvalidDocument(format!("AX child {child} is missing")));
+                if !nodes_by_id.contains_key(child) {
+                    return Err(ProjectionError::InvalidDocument(format!(
+                        "AX child {child} is missing"
+                    )));
                 }
-                if parents.insert(*child, node.id).is_some() {
-                    return Err(ProjectionError::InvalidDocument(format!("AX child {child} has multiple parents")));
+                if *child == node.id || parents.insert(*child, node.id).is_some() {
+                    return Err(ProjectionError::InvalidDocument(format!(
+                        "AX child {child} is cyclic or has multiple parents"
+                    )));
                 }
             }
         }
-        for node in self.nodes.iter().skip(1) {
+
+        for node in &self.nodes {
+            if node.id == self.root_id {
+                continue;
+            }
             if node.parent_id != parents.get(&node.id).copied() {
-                return Err(ProjectionError::InvalidDocument(format!("AX parent mismatch for node {}", node.id)));
+                return Err(ProjectionError::InvalidDocument(format!(
+                    "AX parent mismatch for node {}",
+                    node.id
+                )));
             }
         }
+
+        // A parent relation can still describe a disconnected cycle. Walk
+        // from the root and require every emitted node to be reached exactly
+        // once before exposing the update to Chromium.
         let mut visited = BTreeSet::new();
         let mut stack = vec![self.root_id];
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                return Err(ProjectionError::InvalidDocument(format!("AX cycle at node {id}")));
+        while let Some(node_id) = stack.pop() {
+            if !visited.insert(node_id) {
+                return Err(ProjectionError::InvalidDocument(format!(
+                    "AX cycle detected at node {node_id}"
+                )));
             }
-            let node = by_id.get(&id).ok_or_else(|| ProjectionError::InvalidDocument("AX child is missing".into()))?;
+            let node = nodes_by_id
+                .get(&node_id)
+                .ok_or_else(|| ProjectionError::InvalidDocument(
+                    format!("AX node {node_id} is missing")
+                ))?;
             stack.extend(node.child_ids.iter().copied());
         }
         if visited.len() != self.nodes.len() {
-            return Err(ProjectionError::InvalidDocument("AX tree contains disconnected nodes".into()));
+            return Err(ProjectionError::InvalidDocument(
+                "AX tree contains disconnected nodes".into(),
+            ));
         }
         Ok(())
     }
