@@ -1,0 +1,120 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/uiai_engine/uiai_paint_controller.h"
+
+#include <cstdint>
+#include <vector>
+
+#include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkPixmap.h"
+#include "third_party/skia/include/core/SkSurface.h"
+#include "testing/gtest/include/gtest/gtest.h"
+
+namespace uiai {
+namespace {
+
+void AppendU16(std::vector<uint8_t>* bytes, uint16_t value) {
+  bytes->push_back(value & 0xff);
+  bytes->push_back((value >> 8) & 0xff);
+}
+void AppendU32(std::vector<uint8_t>* bytes, uint32_t value) {
+  bytes->push_back(value & 0xff);
+  bytes->push_back((value >> 8) & 0xff);
+  bytes->push_back((value >> 16) & 0xff);
+  bytes->push_back((value >> 24) & 0xff);
+}
+void AppendF32(std::vector<uint8_t>* bytes, float value) {
+  AppendU32(bytes, std::bit_cast<uint32_t>(value));
+}
+
+void AppendOp(std::vector<uint8_t>* bytes,
+              uint16_t opcode,
+              const std::array<float, 4>& bounds,
+              const std::array<float, 16>& values,
+              uint32_t color,
+              uint32_t resource_id = 0,
+              uint32_t data_offset = 0,
+              uint32_t data_len = 0) {
+  AppendU16(bytes, opcode);
+  AppendU16(bytes, 0);
+  AppendU32(bytes, resource_id);
+  for (float value : bounds)
+    AppendF32(bytes, value);
+  for (float value : values)
+    AppendF32(bytes, value);
+  AppendU32(bytes, color);
+  AppendU32(bytes, data_offset);
+  AppendU32(bytes, data_len);
+  ASSERT_EQ(bytes->size() % UiaiPaintController::kPaintOpRecordSize, 0u);
+}
+
+std::array<float, 16> EmptyValues() {
+  return {};
+}
+
+TEST(UiaiPaintControllerTest, RasterizesRectGradientAndClipWithExactPixels) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  const std::array<float, 4> red_card = {0, 0, 16, 16};
+  AppendOp(&operations, 1, red_card, EmptyValues(), 0xffff0000);
+
+  const std::array<float, 4> gradient_bounds = {20, 20, 20, 20};
+  auto gradient_values = EmptyValues();
+  gradient_values[0] = 20.5f;
+  gradient_values[1] = 30.5f;
+  gradient_values[2] = 39.5f;
+  gradient_values[3] = 30.5f;
+  AppendOp(&operations, 3, gradient_bounds, gradient_values,
+           0xffff0000, 0xff0000ff);
+
+  const std::array<float, 4> clip_bounds = {45, 0, 10, 20};
+  AppendOp(&operations, 12, clip_bounds, EmptyValues(), 0);
+  const std::array<float, 4> green_rect = {40, 0, 20, 20};
+  AppendOp(&operations, 1, green_rect, EmptyValues(), 0xff00ff00);
+  AppendOp(&operations, 13, {}, EmptyValues(), 0);
+
+  auto surface = SkSurfaces::RasterN32Premul(64, 48);
+  ASSERT_TRUE(surface);
+  SkCanvas* canvas = surface->getCanvas();
+  canvas->clear(SK_ColorTRANSPARENT);
+  ASSERT_TRUE(controller.Replay(operations, {}, canvas));
+  surface->flushAndSubmit();
+
+  SkPixmap pixels;
+  ASSERT_TRUE(surface->peekPixels(&pixels));
+  EXPECT_EQ(pixels.getColor(4, 4), SK_ColorRED);
+  EXPECT_EQ(pixels.getColor(20, 30), SK_ColorRED);
+  EXPECT_EQ(pixels.getColor(39, 30), SK_ColorBLUE);
+  EXPECT_EQ(pixels.getColor(47, 5), SK_ColorGREEN);
+  EXPECT_EQ(pixels.getColor(57, 5), SK_ColorTRANSPARENT);
+}
+
+TEST(UiaiPaintControllerTest, ProducesNonEmptyNativePdf) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  const std::array<float, 4> bounds = {10, 10, 90, 50};
+  AppendOp(&operations, 1, bounds, EmptyValues(), 0xff336699);
+
+  const std::vector<uint8_t> pdf =
+      controller.RenderToSkPdf(operations, {}, 120, 80);
+  ASSERT_GT(pdf.size(), 0u);
+  ASSERT_GE(pdf.size(), 4u);
+  EXPECT_EQ(std::string(pdf.begin(), pdf.begin() + 4), "%PDF");
+}
+
+TEST(UiaiPaintControllerTest, RejectsUnbalancedPushPopAndTruncatedRecords) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  AppendOp(&operations, 12, {0, 0, 10, 10}, EmptyValues(), 0);
+  auto surface = SkSurfaces::RasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  EXPECT_FALSE(controller.Replay(operations, {}, surface->getCanvas()));
+
+  operations.pop_back();
+  EXPECT_FALSE(controller.Replay(operations, {}, surface->getCanvas()));
+}
+
+}  // namespace
+}  // namespace uiai
