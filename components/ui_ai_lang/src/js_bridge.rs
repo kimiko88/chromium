@@ -329,6 +329,19 @@ impl RuntimeState {
                 return Err(RuntimeError::InvalidSignalIndex(*index));
             }
         }
+        for binding in &class_state_map.bindings {
+            let Some(signal) = resolved.signals.get(binding.signal_index as usize) else {
+                return Err(RuntimeError::InvalidSignalIndex(binding.signal_index));
+            };
+            if signal.kind != SignalKind::Bool {
+                return Err(RuntimeError::InvalidSignalValue(binding.signal_index));
+            }
+            if let Some(id) = &binding.legacy_node_id {
+                if !legacy_id_map.contains_key(id) {
+                    return Err(RuntimeError::InvalidLegacyId(id.clone()));
+                }
+            }
+        }
 
         let nodes = build_node_runtime_info(&resolved);
         let mut legacy_attribute_map: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
@@ -629,6 +642,8 @@ impl RuntimeState {
                     if let Some(target) = target {
                         let enabled_now = class_signal.and_then(|index| self.signals.get(index as usize))
                             .map(|slot| slot.signal.current_value != 0.0)
+                            .or_else(|| self.dynamic_patches.get(target)
+                                .and_then(|patch| patch.classes.get(&class_name)).copied())
                             .unwrap_or_else(|| self.nodes[target].legacy_attributes.iter()
                                 .find_map(|(name, value)| (name == "class")
                                     .then_some(value.split_whitespace().any(|entry| entry == class_name)))
