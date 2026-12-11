@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "third_party/uiai_engine/uiai_paint_controller.h"
+#include "third_party/uiai_engine/uiai_document_host.h"
 
 #include <array>
 #include <bit>
@@ -13,6 +14,7 @@
 #include "third_party/skia/include/core/SkColor.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkSurface.h"
+#include "base/files/scoped_temp_dir.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace uiai {
@@ -105,6 +107,63 @@ TEST(UiaiPaintControllerTest, ProducesNonEmptyNativePdf) {
   ASSERT_GT(pdf.size(), 0u);
   ASSERT_GE(pdf.size(), 4u);
   EXPECT_EQ(std::string(pdf.begin(), pdf.begin() + 4), "%PDF");
+}
+
+TEST(UiaiDocumentHostTest, AT01AT02CompositorOnlyFrameSkipsLayout) {
+  base::ScopedTempDir temporary_directory;
+  ASSERT_TRUE(temporary_directory.CreateUniqueTempDir());
+  uiai::UiAiDocumentHost host(
+      temporary_directory.GetPath().AppendASCII("policy.cache"),
+      temporary_directory.GetPath().AppendASCII("snapshots"));
+
+  EXPECT_EQ(host.DecideNavigation(
+                "doc-native", "text/uiai", "https://example.test", "/app",
+                /*enable_uiai_engine=*/false, /*force_deopt_count=*/-1,
+                /*now_ms=*/1),
+            uiai::DocumentMode::kSgbinFastPath);
+
+  EXPECT_EQ(host.ClassifyFrameWork(/*dirty_flag=*/1),
+            uiai::FrameWork::kCompositorOnly);
+  EXPECT_EQ(host.layout_invocations_for_testing(), 0u);
+}
+
+TEST(UiaiDocumentHostTest, AT13RuntimeTrapPersistsPreferBlinkForSevenDays) {
+  base::ScopedTempDir temporary_directory;
+  ASSERT_TRUE(temporary_directory.CreateUniqueTempDir());
+  const base::FilePath cache_path =
+      temporary_directory.GetPath().AppendASCII("policy.cache");
+  const base::FilePath snapshots =
+      temporary_directory.GetPath().AppendASCII("snapshots");
+
+  {
+    uiai::UiAiDocumentHost host(cache_path, snapshots);
+    EXPECT_EQ(host.DecideNavigation(
+                  "doc-spa", "text/html", "https://example.test", "/account",
+                  /*enable_uiai_engine=*/true, /*force_deopt_count=*/0,
+                  /*now_ms=*/100),
+              uiai::DocumentMode::kSgbinFastPath);
+    const uint32_t shared_flags[] = {0, 0, 1};
+    EXPECT_TRUE(host.ObserveSharedFlags(
+        "doc-spa", shared_flags, 101,
+        R"({"formValues":{"email":"a@example.test"},"scrollY":500})"));
+    EXPECT_EQ(host.mode(), uiai::DocumentMode::kBlinkFallback);
+    EXPECT_TRUE(host.SaveSitePolicyCache());
+  }
+
+  {
+    uiai::UiAiDocumentHost next_navigation(cache_path, snapshots);
+    ASSERT_TRUE(next_navigation.LoadSitePolicyCache(102));
+    EXPECT_EQ(next_navigation.DecideNavigation(
+                  "doc-next", "text/html", "https://example.test",
+                  "/account/profile", /*enable_uiai_engine=*/true,
+                  /*force_deopt_count=*/0, /*now_ms=*/103),
+              uiai::DocumentMode::kBlinkFallback);
+    EXPECT_EQ(next_navigation.DecideNavigation(
+                  "doc-other", "text/html", "https://other.test",
+                  "/account/profile", /*enable_uiai_engine=*/true,
+                  /*force_deopt_count=*/0, /*now_ms=*/103),
+              uiai::DocumentMode::kSgbinFastPath);
+  }
 }
 
 TEST(UiaiPaintControllerTest, RejectsUnbalancedPushPopAndTruncatedRecords) {
