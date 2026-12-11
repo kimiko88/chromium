@@ -131,6 +131,7 @@ struct ProjectedNode {
     absolute_bounds: ProjectionRect,
     tag_name: String,
     current_properties: BTreeMap<PropertyKey, RuntimeValue>,
+    input_value: Option<String>,
 }
 
 impl ProjectedNode {
@@ -304,6 +305,14 @@ impl ProjectionSnapshot {
                 absolute_bounds,
                 tag_name,
                 current_properties,
+                input_value: runtime.and_then(|state| state.get_value(node_idx as usize)).or_else(|| {
+                    source.props.iter().rev().find_map(|property| {
+                        if property.key != PropertyKey::LegacyAttribute { return None; }
+                        let PropertyValue::String(value) = &property.value else { return None; };
+                        let (key, value) = value.split_once('=')?;
+                        (key == "value").then(|| value.to_owned())
+                    })
+                }),
             });
 
             if let Some(parent_idx) = parent {
@@ -356,10 +365,8 @@ impl ProjectionSnapshot {
 
     pub fn build_ax_tree_update(&self) -> AXTreeUpdateProjection {
         let mut output = Vec::with_capacity(self.nodes.len() + 1);
-        let root_children = self
-            .nodes
-            .first()
-            .map(|root| vec![root.node_idx as i32 + 1])
+        let root_children = self.nodes.first()
+            .map(|root| self.ax_children(root.node_idx))
             .unwrap_or_default();
         output.push(AXNodeProjection {
             id: SYNTHETIC_AX_ROOT_ID,
@@ -376,24 +383,12 @@ impl ProjectionSnapshot {
             invalid: false,
         });
 
-        let mut ax_parent_ids = vec![SYNTHETIC_AX_ROOT_ID; self.nodes.len()];
         for node in &self.nodes {
             if node.kind == NodeKind::Spacer {
                 continue;
             }
-            let parent_id = node
-                .parent
-                .map(|parent| ax_parent_ids[parent as usize])
-                .unwrap_or(SYNTHETIC_AX_ROOT_ID);
-            ax_parent_ids[node.node_idx as usize] = node.node_idx as i32 + 1;
-            let child_ids = node
-                .children
-                .iter()
-                .filter_map(|child| {
-                    let child = &self.nodes[*child as usize];
-                    (child.kind != NodeKind::Spacer).then_some(child.node_idx as i32 + 1)
-                })
-                .collect();
+            let parent_id = self.ax_parent_id(node);
+            let child_ids = self.ax_children(node.node_idx);
             let (role, level) = self.ax_role(node);
             let name = self.ax_name(node);
             let states = self.ax_states(node);
@@ -416,6 +411,34 @@ impl ProjectionSnapshot {
             root_id: SYNTHETIC_AX_ROOT_ID,
             nodes: output,
         }
+    }
+
+    fn ax_parent_id(&self, node: &ProjectedNode) -> i32 {
+        let mut parent = node.parent;
+        while let Some(index) = parent {
+            let candidate = &self.nodes[index as usize];
+            if candidate.kind != NodeKind::Spacer {
+                return candidate.node_idx as i32 + 1;
+            }
+            parent = candidate.parent;
+        }
+        SYNTHETIC_AX_ROOT_ID
+    }
+
+    fn ax_children(&self, node_idx: u32) -> Vec<i32> {
+        let mut output = Vec::new();
+        let mut stack = self.nodes[node_idx as usize].children.iter().rev().copied().collect::<Vec<_>>();
+        while let Some(index) = stack.pop() {
+            let child = &self.nodes[index as usize];
+            if child.kind == NodeKind::Spacer {
+                for descendant in child.children.iter().rev() {
+                    stack.push(*descendant);
+                }
+            } else {
+                output.push(child.node_idx as i32 + 1);
+            }
+        }
+        output
     }
 
     fn ax_role(&self, node: &ProjectedNode) -> (AXRole, Option<i32>) {
@@ -486,11 +509,7 @@ impl ProjectionSnapshot {
 
     fn node_value(&self, node: &ProjectedNode) -> Option<String> {
         if node.kind == NodeKind::Input {
-            return node
-                .current_properties
-                .get(&PropertyKey::Name)
-                .and_then(runtime_value_string)
-                .or_else(|| node.legacy_attribute("value"));
+            return node.input_value.clone().or_else(|| node.legacy_attribute("value"));
         }
         None
     }
@@ -545,8 +564,7 @@ impl ProjectionSnapshot {
 
     fn signal_bool(&self, index: u32) -> Option<bool> {
         let signal = self.signals.get(index as usize)?;
-        (signal.kind == SignalKind::Bool as u8)
-            .then_some(signal.current_value != 0.0)
+        (signal.kind == 1).then_some(signal.current_value != 0.0)
     }
 
     pub fn extract_form_data(&self) -> Vec<AutofillFormProjection> {
@@ -573,11 +591,7 @@ impl ProjectionSnapshot {
                         .string_property(PropertyKey::Name)
                         .or_else(|| node.legacy_attribute("name"))
                         .unwrap_or_default();
-                    let value = node
-                        .current_properties
-                        .get(&PropertyKey::Name)
-                        .and_then(runtime_value_string)
-                        .unwrap_or_else(|| node.legacy_attribute("value").unwrap_or_default());
+                    let value = node.input_value.clone().unwrap_or_default();
                     fields.push(AutofillFieldProjection {
                         node_idx: node.node_idx,
                         renderer_id: node.node_idx.saturating_add(1),
@@ -647,14 +661,10 @@ impl ProjectionSnapshot {
                     .ok_or(CdpError::InvalidParams)?;
                 let node = self.node_from_cdp_id(node_id)?;
                 self.overlay_paint.clear();
+                let bounds = node.absolute_bounds;
                 self.overlay_paint
-                    .draw_rect(
-                        [
-                            node.absolute_bounds.x,
-                            node.absolute_bounds.y,
-                            node.absolute_bounds.width,
-                            node.absolute_bounds.height,
-                        ],
+                    .draw_overlay_rect(
+                        [bounds.x, bounds.y, bounds.width, bounds.height],
                         0x33aaff88,
                     )
                     .map_err(|error| CdpError::Paint(format!("{error:?}")))?;
@@ -795,7 +805,7 @@ impl ProjectionSnapshot {
                 format!(
                     "{{\"index\":{},\"kind\":{},\"value\":\"{}\",\"easing\":{},\"sourceSignal\":{}}}",
                     index,
-                    signal.kind as u8,
+                    signal_kind_code(signal.kind),
                     json_escape(&signal_value_string(signal)),
                     signal.easing as u8,
                     signal.source_signal
@@ -886,6 +896,11 @@ impl AXTreeUpdateProjection {
         if !ids.contains(&self.root_id) || self.nodes.first().map(|node| node.id) != Some(self.root_id) {
             return Err(ProjectionError::InvalidDocument("AX root_id is not the first emitted node".into()));
         }
+        let root = self.nodes.first().expect("root presence was checked");
+        if root.role != AXRole::RootWebArea || root.parent_id.is_some() {
+            return Err(ProjectionError::InvalidDocument("AX root must be parentless RootWebArea".into()));
+        }
+        let by_id = self.nodes.iter().map(|node| (node.id, node)).collect::<BTreeMap<_, _>>();
         let mut parents = BTreeMap::<i32, i32>::new();
         for node in &self.nodes {
             for child in &node.child_ids {
@@ -897,17 +912,22 @@ impl AXTreeUpdateProjection {
                 }
             }
         }
-        let root = self.nodes.first().expect("root presence was checked");
-        if root.role != AXRole::RootWebArea {
-            return Err(ProjectionError::InvalidDocument("AX root must have RootWebArea role".into()));
+        for node in self.nodes.iter().skip(1) {
+            if node.parent_id != parents.get(&node.id).copied() {
+                return Err(ProjectionError::InvalidDocument(format!("AX parent mismatch for node {}", node.id)));
+            }
         }
-        for node in &self.nodes {
-            if node.id == self.root_id {
-                continue;
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![self.root_id];
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                return Err(ProjectionError::InvalidDocument(format!("AX cycle at node {id}")));
             }
-            if !parents.contains_key(&node.id) {
-                return Err(ProjectionError::InvalidDocument(format!("AX node {} is disconnected", node.id)));
-            }
+            let node = by_id.get(&id).ok_or_else(|| ProjectionError::InvalidDocument("AX child is missing".into()))?;
+            stack.extend(node.child_ids.iter().copied());
+        }
+        if visited.len() != self.nodes.len() {
+            return Err(ProjectionError::InvalidDocument("AX tree contains disconnected nodes".into()));
         }
         Ok(())
     }
@@ -1254,6 +1274,28 @@ impl FlatTextIndex {
         output
     }
 
+    /// Queue the same text patches in js_bridge, then update this read-only
+    /// projection. The runtime still requires a fresh shaped measurement and
+    /// commit_microtask_batch() before publishing a new frame.
+    pub fn apply_translations_to_runtime(
+        &mut self,
+        runtime: &mut RuntimeState,
+        patches: &[(u32, String)],
+    ) -> Result<(), ProjectionError> {
+        let known = self.leaves.iter().map(|leaf| leaf.node_idx).collect::<BTreeSet<_>>();
+        for (node_idx, translated) in patches {
+            if !known.contains(node_idx) {
+                return Err(ProjectionError::InvalidTranslationTarget(*node_idx));
+            }
+            if translated.contains('\0') {
+                return Err(ProjectionError::InvalidGeometry);
+            }
+        }
+        runtime.queue_text_batch(patches)
+            .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))?;
+        self.apply_translations(patches)
+    }
+
     pub fn extract_translatable_units(&self) -> Vec<TranslatableUnit> {
         self.leaves
             .iter()
@@ -1424,7 +1466,8 @@ fn find_overlapping(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
         let start = offset + relative;
         let end = start + needle.len();
         output.push((start, end));
-        offset = start.saturating_add(1);
+        let next_char_len = haystack[start..].chars().next().map(char::len_utf8).unwrap_or(1);
+        offset = start.saturating_add(next_char_len);
     }
     output
 }
@@ -1435,16 +1478,6 @@ fn fold_with_original_ranges(text: &str) -> (String, Vec<(usize, usize)>) {
     for (start, character) in text.char_indices() {
         let end = start + character.len_utf8();
         let lowered = character.to_lowercase().collect::<String>();
-        for byte in lowered.bytes() {
-            folded.push(byte as char);
-            // The mapping is per UTF-8 byte in the folded buffer. Rebuild below
-            // because pushing bytes as chars would change the folded encoding.
-            let _ = byte;
-        }
-        // Keep the actual folded sequence and map every encoded byte back to
-        // the complete source scalar, including case-fold expansions.
-        let before = folded.len();
-        folded.truncate(before.saturating_sub(lowered.len()));
         folded.push_str(&lowered);
         original_ranges.extend(std::iter::repeat((start, end)).take(lowered.len()));
     }
@@ -1461,40 +1494,152 @@ pub enum CdpError {
 }
 
 fn validate_json_object(input: &str) -> Result<(), CdpError> {
-    let trimmed = input.trim();
-    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+    let bytes = input.as_bytes();
+    let mut parser = JsonParser { bytes, index: 0 };
+    parser.skip_ws();
+    if parser.peek() != Some(b'{') || !parser.parse_value(0) {
         return Err(CdpError::InvalidJson);
     }
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    for byte in trimmed.bytes() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'{' | b'[' => depth += 1,
-            b'}' | b']' => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(CdpError::InvalidJson);
-                }
-            }
-            _ => {}
-        }
-    }
-    if in_string || escaped || depth != 0 {
+    parser.skip_ws();
+    if parser.index != bytes.len() {
         return Err(CdpError::InvalidJson);
     }
     Ok(())
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    index: usize,
+}
+
+impl JsonParser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.index).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while self.peek().is_some_and(|byte| matches!(byte, b' ' | b'\n' | b'\r' | b'\t')) {
+            self.index += 1;
+        }
+    }
+
+    fn consume(&mut self, expected: u8) -> bool {
+        if self.peek() == Some(expected) {
+            self.index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_value(&mut self, depth: usize) -> bool {
+        if depth > 128 {
+            return false;
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.parse_object(depth + 1),
+            Some(b'[') => self.parse_array(depth + 1),
+            Some(b'"') => self.parse_string(),
+            Some(b't') => self.parse_literal(b"true"),
+            Some(b'f') => self.parse_literal(b"false"),
+            Some(b'n') => self.parse_literal(b"null"),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
+            _ => false,
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> bool {
+        if !self.consume(b'{') { return false; }
+        self.skip_ws();
+        if self.consume(b'}') { return true; }
+        loop {
+            self.skip_ws();
+            if !self.parse_string() { return false; }
+            self.skip_ws();
+            if !self.consume(b':') || !self.parse_value(depth) { return false; }
+            self.skip_ws();
+            if self.consume(b'}') { return true; }
+            if !self.consume(b',') { return false; }
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> bool {
+        if !self.consume(b'[') { return false; }
+        self.skip_ws();
+        if self.consume(b']') { return true; }
+        loop {
+            if !self.parse_value(depth) { return false; }
+            self.skip_ws();
+            if self.consume(b']') { return true; }
+            if !self.consume(b',') { return false; }
+        }
+    }
+
+    fn parse_string(&mut self) -> bool {
+        if !self.consume(b'"') { return false; }
+        while let Some(byte) = self.peek() {
+            self.index += 1;
+            match byte {
+                b'"' => return true,
+                0x00..=0x1f => return false,
+                b'\\' => {
+                    let Some(escape) = self.peek() else { return false; };
+                    self.index += 1;
+                    match escape {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                        b'u' => {
+                            for _ in 0..4 {
+                                let Some(hex) = self.peek() else { return false; };
+                                if !hex.is_ascii_hexdigit() { return false; }
+                                self.index += 1;
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn parse_number(&mut self) -> bool {
+        self.consume(b'-');
+        match self.peek() {
+            Some(b'0') => {
+                self.index += 1;
+                if self.peek().is_some_and(|byte| byte.is_ascii_digit()) { return false; }
+            }
+            Some(b'1'..=b'9') => {
+                self.index += 1;
+                while self.peek().is_some_and(|byte| byte.is_ascii_digit()) { self.index += 1; }
+            }
+            _ => return false,
+        }
+        if self.consume(b'.') {
+            let start = self.index;
+            while self.peek().is_some_and(|byte| byte.is_ascii_digit()) { self.index += 1; }
+            if self.index == start { return false; }
+        }
+        if self.peek().is_some_and(|byte| matches!(byte, b'e' | b'E')) {
+            self.index += 1;
+            if self.peek().is_some_and(|byte| matches!(byte, b'+' | b'-')) { self.index += 1; }
+            let start = self.index;
+            while self.peek().is_some_and(|byte| byte.is_ascii_digit()) { self.index += 1; }
+            if self.index == start { return false; }
+        }
+        true
+    }
+
+    fn parse_literal(&mut self, literal: &[u8]) -> bool {
+        if self.bytes.get(self.index..self.index + literal.len()) == Some(literal) {
+            self.index += literal.len();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 fn json_u32(input: &str, key: &str) -> Option<u32> {
@@ -1562,6 +1707,14 @@ fn property_value_string(value: &PropertyValue) -> Option<String> {
         PropertyValue::DimPair(a, b) => Some(format!("{},{}", format_number(*a), format_number(*b))),
         PropertyValue::TokenRef(index) => Some(format!("token:{index}")),
         PropertyValue::String(value) => Some(value.clone()),
+    }
+}
+
+fn signal_kind_code(kind: SignalKind) -> u8 {
+    match kind {
+        SignalKind::Bool => 1,
+        SignalKind::F32 => 2,
+        SignalKind::String => 3,
     }
 }
 
