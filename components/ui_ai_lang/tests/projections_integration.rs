@@ -74,7 +74,9 @@ fn login_article_snapshot() -> BlinkPageSnapshot {
         .attr("name", "username")
         .attr("type", "email")
         .attr("placeholder", "Email address")
-        .attr("required", "");
+        .attr("required", "")
+        .attr("aria-invalid", "true")
+        .attr("data-focused", "true");
     username.attributes.insert("autocomplete".into(), "username".into());
 
     let mut password = measured_element("input", 340.0, 36.0)
@@ -85,7 +87,12 @@ fn login_article_snapshot() -> BlinkPageSnapshot {
         .attr("required", "");
     password.attributes.insert("autocomplete".into(), "current-password".into());
 
-    form.children.extend([username, password]);
+    let remember = measured_element("input", 24.0, 24.0)
+        .attr("id", "remember-me")
+        .attr("name", "remember")
+        .attr("type", "checkbox")
+        .attr("checked", "");
+    form.children.extend([username, password, remember]);
     body.children.push(form);
 
     BlinkPageSnapshot {
@@ -136,20 +143,23 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     // Every eligible input under the login form becomes an Autofill field.
     let forms = projection.extract_form_data();
     let login = forms.iter().find(|form| form.id == "login-form").expect("login form");
-    assert_eq!(login.fields.len(), 2);
+    assert_eq!(login.fields.len(), 3);
     assert_eq!(
         login.fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>(),
-        vec!["username", "password"]
+        vec!["username", "password", "remember"]
     );
-    assert!(login.fields.iter().all(|field| field.required));
+    assert!(login.fields[..2].iter().all(|field| field.required));
+    assert_eq!(login.fields[0].autocomplete_attribute, "username");
+    assert_eq!(login.fields[1].autocomplete_attribute, "current-password");
 
-    let autofill = login.fields.iter().map(|field| {
+    let autofill = login.fields.iter().filter_map(|field| {
         let value = match field.name.as_str() {
             "username" => "teacher@example.test",
             "password" => "not-a-real-password",
+            "remember" => return None,
             other => panic!("unexpected field: {other}"),
         };
-        (field.node_idx, value.to_owned())
+        Some((field.node_idx, value.to_owned()))
     }).collect::<Vec<_>>();
     apply_autofill_values(&mut runtime, &autofill).expect("queue atomic autofill");
 
@@ -178,6 +188,13 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     assert!(ax.nodes.iter().all(|node| node.child_ids.iter().all(|child| ids.contains(child))));
     let image = ax.nodes.iter().find(|node| node.role.as_str() == "image").expect("image role");
     assert_eq!(image.name, "Architecture diagram");
+    let checkbox = ax.nodes.iter().find(|node| node.role.as_str() == "checkBox")
+        .expect("checkbox role");
+    assert!(checkbox.checked, "checked state must come from the SignalTable");
+    let focused = ax.nodes.iter().find(|node| node.name == "username")
+        .expect("username AX node");
+    assert!(focused.focused);
+    assert!(focused.invalid);
 
     // Ctrl+F-style indexing covers inline rich runs and links as one text flow.
     let matches = current_projection
