@@ -478,6 +478,162 @@ impl<'a> HybridScene<'a> {
         }
     }
 
+    fn owned_base_value(&self, value: &PropertyValueView<'_>) -> Result<PropertyValue, HybridError> {
+        match value {
+            PropertyValueView::F32(value) => Ok(PropertyValue::F32(*value)),
+            PropertyValueView::Rgba(value) => Ok(PropertyValue::Rgba(*value)),
+            PropertyValueView::DimPair(a, b) => Ok(PropertyValue::DimPair(*a, *b)),
+            PropertyValueView::StringRef(value) => Ok(PropertyValue::String((*value).to_owned())),
+            PropertyValueView::SignalRef(index) => {
+                let signal = self.base.signals().get(*index as usize)
+                    .ok_or(HybridError::InvalidSignalIndex(*index))?;
+                match signal.kind {
+                    2 => Ok(PropertyValue::F32(self.base_signal_value(*index)?)),
+                    3 => Ok(PropertyValue::String(signal.string_value.unwrap_or_default().to_owned())),
+                    _ => Err(HybridError::InvalidSignalKind),
+                }
+            }
+            PropertyValueView::Conditional { value, .. } => self.owned_base_value(value),
+            PropertyValueView::TokenRef(index) => {
+                let resolved = self.base.resolve_theme_token(*index)
+                    .ok_or(HybridError::InvalidThemeToken(*index))?;
+                self.owned_base_value(&resolved)
+            }
+        }
+    }
+
+    fn flattened_node(&self, reference: NodeRef) -> Result<(SceneNode, Vec<NodeRef>), HybridError> {
+        match reference {
+            NodeRef::Base(index) => {
+                let raw = self.base.node(index).ok_or(HybridError::BaseNodeOutOfRange(index))?;
+                let mut node = SceneNode::new(raw.kind);
+                node.id = self.base.node_id(raw).map(str::to_owned);
+                node.payload = raw.payload.map(str::to_owned);
+                for property in self.base.properties_for(raw) {
+                    if property.key == PropertyKey::NodeId { continue; }
+                    let (value, binding) = match &property.value {
+                        PropertyValueView::SignalRef(signal) => (
+                            self.owned_base_value(&property.value)?,
+                            BindingMode::Signal(*signal),
+                        ),
+                        PropertyValueView::Conditional { signal, value } => (
+                            self.owned_base_value(value)?,
+                            BindingMode::Signal(*signal),
+                        ),
+                        PropertyValueView::TokenRef(_) => (
+                            self.owned_base_value(&property.value)?,
+                            BindingMode::Literal,
+                        ),
+                        _ => (self.owned_base_value(&property.value)?, BindingMode::Literal),
+                    };
+                    node.props.push(crate::Property { key: property.key, value, binding });
+                }
+                let children = self.children_of(reference)?;
+                Ok((node, children))
+            }
+            NodeRef::Overlay(id) => {
+                let overlay = self.overlay(id)?;
+                let mut node = overlay.node.clone();
+                node.children.clear();
+                let base_signal_count = self.base.signals().len() as u32;
+                for property in &mut node.props {
+                    if let BindingMode::Signal(index) = property.binding {
+                        property.binding = BindingMode::Signal(
+                            base_signal_count.checked_add(index)
+                                .ok_or(HybridError::InvalidSignalIndex(index))?,
+                        );
+                    }
+                    if let PropertyValue::TokenRef(index) = property.value {
+                        let value = self.base.resolve_theme_token(index)
+                            .ok_or(HybridError::InvalidThemeToken(index))?;
+                        property.value = self.owned_base_value(&value)?;
+                        property.binding = BindingMode::Literal;
+                    }
+                }
+                Ok((node, self.children_of(reference)?))
+            }
+        }
+    }
+
+    /// Materialize the effective scene (base + Replace/Hide/InsertChildren
+    /// patches + generational overlays) as one canonical tree. The base SGBIN
+    /// remains immutable; this allocation is intended for snapshot/export,
+    /// not for per-frame layout.
+    pub fn flatten_resolved_document(&self) -> Result<crate::ResolvedDocument, HybridError> {
+        struct FlatNode {
+            node: SceneNode,
+            children: Vec<usize>,
+        }
+        let mut flat: Vec<FlatNode> = Vec::new();
+        let mut seen: HashSet<NodeRef> = HashSet::new();
+        let mut pending = vec![(NodeRef::Base(0), None::<usize>)];
+        while let Some((raw_reference, parent)) = pending.pop() {
+            let Some(reference) = self.effective_ref(raw_reference)? else { continue; };
+            if !seen.insert(reference) {
+                return Err(HybridError::CycleOrRepeatedParent(reference));
+            }
+            let (node, children) = self.flattened_node(reference)?;
+            let index = flat.len();
+            flat.push(FlatNode { node, children: Vec::new() });
+            if let Some(parent_index) = parent {
+                flat.get_mut(parent_index).ok_or(HybridError::InvalidTree)?
+                    .children.push(index);
+            }
+            for child in children.into_iter().rev() {
+                pending.push((child, Some(index)));
+            }
+        }
+        if flat.is_empty() { return Err(HybridError::RootCannotBeHidden); }
+
+        let mut built: Vec<Option<SceneNode>> =
+            flat.iter().map(|_| None).collect();
+        for index in (0..flat.len()).rev() {
+            let mut node = flat[index].node.clone();
+            for child_index in &flat[index].children {
+                let child = built.get_mut(*child_index)
+                    .and_then(Option::take).ok_or(HybridError::InvalidTree)?;
+                node.children.push(child);
+            }
+            built[index] = Some(node);
+        }
+
+        let mut signals = Vec::with_capacity(
+            self.base.signals().len() + self.overlay_signals.len(),
+        );
+        for signal in self.base.signals() {
+            let kind = match signal.kind {
+                1 => crate::SignalKind::Bool,
+                2 => crate::SignalKind::F32,
+                3 => crate::SignalKind::String,
+                _ => return Err(HybridError::InvalidSignalKind),
+            };
+            let easing = match signal.easing {
+                0 => crate::EasingFunction::Linear,
+                1 => crate::EasingFunction::Spring,
+                2 => crate::EasingFunction::Tween,
+                _ => return Err(HybridError::InvalidSignalKind),
+            };
+            signals.push(Signal {
+                kind, easing, source_signal: signal.source_signal,
+                params: signal.params,
+                current_value: match kind {
+                    crate::SignalKind::Bool | crate::SignalKind::F32 =>
+                        self.base_signal_value(signals.len() as u32)?,
+                    crate::SignalKind::String => 0.0,
+                },
+                string_value: signal.string_value.map(str::to_owned),
+            });
+        }
+        signals.extend(self.overlay_signals.iter().cloned());
+        Ok(crate::ResolvedDocument {
+            root: built[0].take().ok_or(HybridError::InvalidTree)?,
+            // Token references are resolved to their concrete values while
+            // flattening, so the resulting snapshot is self-contained.
+            theme: Vec::new(),
+            signals,
+        })
+    }
+
     fn combined_layout_nodes(&self) -> Result<Vec<LayoutNode<'_>>, HybridError> {
         let mut nodes: Vec<LayoutNode<'_>> = Vec::new();
         let mut seen: HashSet<NodeRef> = HashSet::new();
