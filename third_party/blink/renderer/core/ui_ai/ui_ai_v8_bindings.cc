@@ -329,6 +329,18 @@ std::array<uint32_t, 3> UiAiV8Bindings::ReadSharedFlags() const {
   return flags;
 }
 
+void UiAiV8Bindings::ClearDeoptFlag() {
+  if (shared_flags_buffer_.IsEmpty())
+    return;
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  std::shared_ptr<v8::BackingStore> backing =
+      shared_flags_buffer_.Get(isolate)->GetBackingStore();
+  if (!backing || backing->ByteLength() < sizeof(uint32_t) * 3)
+    return;
+  auto* flags = static_cast<uint32_t*>(backing->Data());
+  flags[2] = 0;
+}
+
 std::optional<uint32_t> UiAiV8Bindings::ResolveNodeId(const String& id) const {
   const std::string utf8 = id.Utf8();
   const int64_t index =
