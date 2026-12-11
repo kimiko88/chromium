@@ -55,7 +55,7 @@ source_set("uiai_paint_controller") {
     "uiai_paint_controller.cc",
     "uiai_paint_controller.h",
   ]
-  deps = [
+  public_deps = [
     "//base",
     "//cc",
     "//skia",
