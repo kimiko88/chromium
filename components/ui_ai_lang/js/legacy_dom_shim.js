@@ -191,6 +191,37 @@
         };
       },
     }),
+    nodes: Object.freeze({
+      resolve(id) {
+        const nodeIdx = hostResolveId(String(id));
+        return nodeIdx == null ? null : Number(nodeIdx);
+      },
+      setText(idOrIndex, value) {
+        const nodeIdx = typeof idOrIndex === "number" ? idOrIndex : hostResolveId(String(idOrIndex));
+        if (nodeIdx == null) throw new Error("Unknown UI-AI node: " + idOrIndex);
+        hostQueueText(Number(nodeIdx), String(value));
+        scheduleCommit();
+      },
+      setValue(idOrIndex, value) {
+        const nodeIdx = typeof idOrIndex === "number" ? idOrIndex : hostResolveId(String(idOrIndex));
+        if (nodeIdx == null) throw new Error("Unknown UI-AI node: " + idOrIndex);
+        hostQueueValue(Number(nodeIdx), String(value));
+        scheduleCommit();
+      },
+      setProperty(idOrIndex, property, value) {
+        const nodeIdx = typeof idOrIndex === "number" ? idOrIndex : hostResolveId(String(idOrIndex));
+        if (nodeIdx == null) throw new Error("Unknown UI-AI node: " + idOrIndex);
+        hostQueueProperty(Number(nodeIdx), String(property), value);
+        scheduleCommit();
+      },
+      toggleClass(idOrIndex, className, force) {
+        const nodeIdx = typeof idOrIndex === "number" ? idOrIndex : hostResolveId(String(idOrIndex));
+        if (nodeIdx == null) throw new Error("Unknown UI-AI node: " + idOrIndex);
+        hostQueueToggleClass(Number(nodeIdx), String(className),
+          arguments.length > 2 ? Boolean(force) : null);
+        scheduleCommit();
+      },
+    }),
     layout: Object.freeze({
       getBox(id) {
         const box = hostGetBox(String(id));
@@ -228,14 +259,76 @@
     return info.id != null && info.id !== "" ? String(info.id) : "@node:" + nodeIdx;
   }
 
+  function parseCssLength(value) {
+    const match = /^\\s*(-?(?:\\d+\\.?\\d*|\\.\\d+))(?:px|dp|dip)?\\s*$/.exec(String(value));
+    if (!match) throw new TypeError("Only finite px-like transform lengths are supported by the UI-AI shim.");
+    const number = Number(match[1]);
+    if (!Number.isFinite(number)) throw new TypeError("Non-finite transform component.");
+    return number;
+  }
+
+  function queueTransform(nodeIdx, source) {
+    const value = String(source).trim();
+    if (value === "none" || value === "") {
+      hostQueueProperty(nodeIdx, "translate_x", 0);
+      hostQueueProperty(nodeIdx, "translate_y", 0);
+      hostQueueProperty(nodeIdx, "rotate", 0);
+      hostQueueProperty(nodeIdx, "scale", 1);
+      return;
+    }
+    const expression = /([a-zA-Z]+)\\(([^)]*)\\)/g;
+    let match;
+    let consumed = "";
+    let found = false;
+    while ((match = expression.exec(value)) !== null) {
+      found = true;
+      consumed += match[0];
+      const operation = match[1];
+      const args = match[2].split(",").map((part) => part.trim());
+      switch (operation) {
+        case "translate":
+          hostQueueProperty(nodeIdx, "translate_x", parseCssLength(args[0] || "0"));
+          hostQueueProperty(nodeIdx, "translate_y", parseCssLength(args[1] || "0"));
+          break;
+        case "translateX":
+          hostQueueProperty(nodeIdx, "translate_x", parseCssLength(args[0]));
+          break;
+        case "translateY":
+          hostQueueProperty(nodeIdx, "translate_y", parseCssLength(args[0]));
+          break;
+        case "scale":
+          hostQueueProperty(nodeIdx, "scale", Number(args[0]));
+          break;
+        case "rotate": {
+          const angle = /^(-?(?:\\d+\\.?\\d*|\\.\\d+))(deg|rad|turn)$/.exec(args[0] || "");
+          if (!angle) throw new TypeError("rotate() requires deg, rad or turn.");
+          let degrees = Number(angle[1]);
+          if (angle[2] === "rad") degrees = degrees * 180 / Math.PI;
+          if (angle[2] === "turn") degrees *= 360;
+          hostQueueProperty(nodeIdx, "rotate", degrees);
+          break;
+        }
+        default:
+          throw new TypeError("Unsupported CSS transform function in UI-AI shim: " + operation);
+      }
+    }
+    if (!found || value.replace(/\\s/g, "") !== consumed.replace(/\\s/g, "")) {
+      throw new TypeError("Unsupported CSS transform syntax. Use translate(), translateX/Y(), scale() or rotate().");
+    }
+  }
+
   function queueStyle(nodeIdx, property, value) {
+    if (property === "transform") {
+      queueTransform(nodeIdx, value);
+      scheduleCommit();
+      return;
+    }
     const map = {
       display: "display",
       opacity: "opacity",
       color: "color",
-      backgroundColor: "color",
+      backgroundColor: "bg",
       background: "bg",
-      transform: "transform",
       zIndex: "z",
       borderRadius: "radius",
       filter: "shadow",
