@@ -132,6 +132,25 @@ impl PaintStream {
 
     /// Explicit gradient primitive for native UI-AI gradients and renderer
     /// adapters which resolve CSS gradient stops before emitting.
+    /// Emit a solid rectangle for selection or DevTools overlay painting.
+    /// This is deliberately separate from scene traversal so tooling can add
+    /// transient paint without mutating the document tree.
+    pub fn draw_overlay_rect(
+        &mut self,
+        bounds: [f32; 4],
+        color: u32,
+    ) -> Result<(), PaintError> {
+        validate_finite(&bounds)?;
+        if bounds[2] < 0.0 || bounds[3] < 0.0 {
+            return Err(PaintError::InvalidGeometry);
+        }
+        let mut op = PaintOp::new(PaintOpCode::DrawRect);
+        op.bounds = bounds;
+        op.color = color;
+        self.push(op);
+        Ok(())
+    }
+
     pub fn draw_linear_gradient(
         &mut self,
         bounds: [f32; 4],
