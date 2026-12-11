@@ -404,14 +404,14 @@ std::optional<std::string> UiAiV8Bindings::BuildAutofillFormsJson() const {
   }
 }
 
-std::optional<std::string> UiAiV8Bindings::HandleCdpCommand(
+std::optional<ui_ai::RuntimeCdpResult> UiAiV8Bindings::HandleCdpCommand(
     const std::string& method,
     const std::string& params_json) {
   if (RequiresBlinkFallback())
     return std::nullopt;
   try {
-    return FromRustString(ui_ai::runtime_handle_cdp_command(
-        *runtime_, ToRustStr(method), ToRustStr(params_json)));
+    return ui_ai::runtime_handle_cdp_command(
+        *runtime_, ToRustStr(method), ToRustStr(params_json));
   } catch (const std::exception&) {
     return std::nullopt;
   }
