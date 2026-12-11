@@ -256,6 +256,57 @@ bool UiAiDocumentHost::BuildPaintBuffers(
   }
 }
 
+bool UiAiDocumentHost::PrepareFrame(
+    const std::string& document_token,
+    base::span<const uint8_t> effective_sgbin,
+    float viewport_width,
+    float viewport_height,
+    std::vector<uint8_t>* op_bytes,
+    std::vector<uint8_t>* data_bytes) {
+  if (!op_bytes || !data_bytes ||
+      mode_ != DocumentMode::kSgbinFastPath) {
+    return false;
+  }
+  try {
+    const uiai::PaintBuffers buffers = uiai::prepare_frame(
+        *engine_host_, rust::Str(document_token),
+        rust::Slice<const uint8_t>(
+            effective_sgbin.data(), effective_sgbin.size()),
+        viewport_width, viewport_height);
+    op_bytes->assign(buffers.ops.begin(), buffers.ops.end());
+    data_bytes->assign(buffers.data.begin(), buffers.data.end());
+    if (buffers.record_size != UiaiPaintController::kPaintOpRecordSize ||
+        op_bytes->size() % UiaiPaintController::kPaintOpRecordSize != 0) {
+      return false;
+    }
+    ++layout_invocations_;
+    return true;
+  } catch (const rust::Error&) {
+    return false;
+  }
+}
+
+bool UiAiDocumentHost::UpdateCompositorOnly(
+    const std::string& document_token,
+    base::span<const uiai::SignalOverride> signal_overrides,
+    base::span<const scoped_refptr<cc::Layer>> node_layers) {
+  if (mode_ != DocumentMode::kSgbinFastPath)
+    return false;
+  try {
+    const uiai::PaintBuffers buffers = uiai::emit_compositor_update(
+        *engine_host_, rust::Str(document_token),
+        rust::Slice<const uiai::SignalOverride>(
+            signal_overrides.data(), signal_overrides.size()));
+    if (buffers.record_size != UiaiPaintController::kPaintOpRecordSize ||
+        buffers.ops.size() % UiaiPaintController::kPaintOpRecordSize != 0) {
+      return false;
+    }
+    return paint_controller_.ApplyCompositorOnly(buffers.ops, node_layers);
+  } catch (const rust::Error&) {
+    return false;
+  }
+}
+
 bool UiAiDocumentHost::ApplyCompositorOnly(
     base::span<const uint8_t> op_bytes,
     base::span<const scoped_refptr<cc::Layer>> node_layers) const {
