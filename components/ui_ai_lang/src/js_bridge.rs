@@ -609,6 +609,12 @@ impl RuntimeState {
             }
         }
 
+        // Preserve the queued transaction until the one layout recomputation
+        // succeeds. Invalid geometry must not partially commit its other patches.
+        let pending_before = self.pending.clone();
+        let signals_before = self.signals.clone();
+        let patches_before = self.dynamic_patches.clone();
+
         let mut commit = FrameCommit::default();
         let mut changed_signals = BTreeSet::new();
         let mut changed_nodes = BTreeSet::new();
@@ -697,7 +703,12 @@ impl RuntimeState {
         }
 
         if next_dirty.requires_layout() {
-            self.recompute_layout()?;
+            if let Err(error) = self.recompute_layout() {
+                self.pending = pending_before;
+                self.signals = signals_before;
+                self.dynamic_patches = patches_before;
+                return Err(error);
+            }
         }
         for index in &changed_signals {
             if let Some(slot) = self.signals.get(*index as usize) {
@@ -1288,6 +1299,31 @@ mod tests {
         assert_eq!(commit.dirty, DirtyFlag::LayoutRequired);
         assert_eq!(state.layout_generation(), before + 1);
         assert_eq!(state.dynamic_patches().get(index).unwrap().text.as_deref(), Some("last"));
+    }
+
+    #[test]
+    fn failed_layout_rolls_back_the_entire_microtask_batch() {
+        let mut root = SceneNode::new(NodeKind::Grid);
+        root.set_property(Property::literal(
+            PropertyKey::Width, PropertyValue::F32(100.0),
+        ));
+        root.set_property(Property::literal(
+            PropertyKey::Height, PropertyValue::F32(100.0),
+        ));
+        root.set_property(Property::literal(
+            PropertyKey::GridColumns,
+            PropertyValue::String("repeat(2, 1fr)".into()),
+        ));
+        let document = ResolvedDocument::new(root);
+        let mut state = runtime(document, &[], Constraints::default());
+        state.queue_set_property(
+            0, PropertyKey::GridColumns, PropertyValue::String("auto".into()),
+        ).expect("queue invalid grid override");
+        let before_generation = state.layout_generation();
+        assert!(state.commit_microtask_batch(|_, _| None).is_err());
+        assert_eq!(state.layout_generation(), before_generation);
+        assert!(state.dynamic_patches().get(0).is_none());
+        assert_eq!(state.pending.len(), 1);
     }
 
     #[test]
