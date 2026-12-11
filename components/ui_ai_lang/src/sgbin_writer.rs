@@ -143,7 +143,9 @@ fn encode_signal(signal: &Signal, out: &mut Vec<u8>) {
     push_u16(out, 0);
     push_u32(out, signal.source_signal);
     for value in signal.params { push_f32(out, value); }
-    push_f32(out, signal.current_value);
+    // String values live in the StringPool extension; current_val is reserved
+    // and canonicalized to zero for kind=String.
+    push_f32(out, if signal.kind == crate::SignalKind::String { 0.0 } else { signal.current_value });
     push_u64(out, 0);
 }
 
