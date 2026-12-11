@@ -45,15 +45,15 @@ mod ffi {
         ) -> Result<Box<UiAiRuntime>>;
 
         fn runtime_requires_blink_fallback(runtime: &UiAiRuntime) -> bool;
-        fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> Option<String>;
+        fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> String;
         fn runtime_signal_set(runtime: &mut UiAiRuntime, name: &str, value: &str) -> Result<()>;
-        fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> Option<String>;
-        fn runtime_get_box_for_node(runtime: &UiAiRuntime, node_idx: u32) -> Option<String>;
+        fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> String;
+        fn runtime_get_box_for_node(runtime: &UiAiRuntime, node_idx: u32) -> String;
         fn runtime_resolve_id(runtime: &UiAiRuntime, id: &str) -> i64;
-        fn runtime_get_node_info(runtime: &UiAiRuntime, node_idx: u32) -> Option<String>;
-        fn runtime_get_text(runtime: &UiAiRuntime, node_idx: u32) -> Option<String>;
-        fn runtime_get_value(runtime: &UiAiRuntime, node_idx: u32) -> Option<String>;
-        fn runtime_get_attribute(runtime: &UiAiRuntime, node_idx: u32, name: &str) -> Option<String>;
+        fn runtime_get_node_info(runtime: &UiAiRuntime, node_idx: u32) -> String;
+        fn runtime_get_text(runtime: &UiAiRuntime, node_idx: u32) -> String;
+        fn runtime_get_value(runtime: &UiAiRuntime, node_idx: u32) -> String;
+        fn runtime_get_attribute(runtime: &UiAiRuntime, node_idx: u32, name: &str) -> String;
         fn runtime_query_attribute(runtime: &UiAiRuntime, name: &str, value: &str) -> String;
         fn runtime_has_class(runtime: &UiAiRuntime, node_idx: u32, class_name: &str) -> bool;
 
@@ -150,12 +150,12 @@ fn runtime_requires_blink_fallback(runtime: &UiAiRuntime) -> bool {
     runtime.requires_blink_fallback
 }
 
-fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> Option<String> {
+fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> String {
     runtime.state.get_signal(name).map(|value| match value {
         ui_ai_lang::js_bridge::RuntimeValue::Bool(value) => value.to_string(),
         ui_ai_lang::js_bridge::RuntimeValue::F32(value) => value.to_string(),
-        ui_ai_lang::js_bridge::RuntimeValue::String(value) => value,
-    })
+        ui_ai_lang::js_bridge::RuntimeValue::String(value) => format!("\"{}\"", escape_json(&value)),
+    }).unwrap_or_else(|| "null".to_owned())
 }
 
 fn runtime_signal_set(runtime: &mut UiAiRuntime, name: &str, value: &str) -> Result<(), String> {
@@ -195,24 +195,32 @@ fn runtime_resolve_id(runtime: &UiAiRuntime, id: &str) -> i64 {
     runtime.state.resolve_id(id).map(|value| value as i64).unwrap_or(-1)
 }
 
-fn runtime_get_node_info(runtime: &UiAiRuntime, node_idx: u32) -> Option<String> {
-    let info = runtime.state.get_node_info(node_idx as usize)?;
-    Some(format!(
+fn runtime_get_node_info(runtime: &UiAiRuntime, node_idx: u32) -> String {
+    let Some(info) = runtime.state.get_node_info(node_idx as usize) else {
+        return "null".to_owned();
+    };
+    format!(
         "{{\"nodeIdx\":{},\"id\":{},\"name\":{},\"tagName\":\"{}\"}}",
         info.node_idx,
         json_option(info.id.as_deref()),
         json_option(info.name.as_deref()),
         escape_json(&info.tag_name),
-    ))
+    )
 }
-fn runtime_get_text(runtime: &UiAiRuntime, node_idx: u32) -> Option<String> {
-    runtime.state.get_text(node_idx as usize).map(str::to_owned)
+fn runtime_get_text(runtime: &UiAiRuntime, node_idx: u32) -> String {
+    runtime.state.get_text(node_idx as usize)
+        .map(|value| format!("\"{}\"", escape_json(value)))
+        .unwrap_or_else(|| "null".to_owned())
 }
-fn runtime_get_value(runtime: &UiAiRuntime, node_idx: u32) -> Option<String> {
+fn runtime_get_value(runtime: &UiAiRuntime, node_idx: u32) -> String {
     runtime.state.get_value(node_idx as usize)
+        .map(|value| format!("\"{}\"", escape_json(&value)))
+        .unwrap_or_else(|| "null".to_owned())
 }
-fn runtime_get_attribute(runtime: &UiAiRuntime, node_idx: u32, name: &str) -> Option<String> {
+fn runtime_get_attribute(runtime: &UiAiRuntime, node_idx: u32, name: &str) -> String {
     runtime.state.get_attribute(node_idx as usize, name)
+        .map(|value| format!("\"{}\"", escape_json(&value)))
+        .unwrap_or_else(|| "null".to_owned())
 }
 fn runtime_query_attribute(runtime: &UiAiRuntime, name: &str, value: &str) -> String {
     let nodes = if value.is_empty() {
@@ -350,10 +358,8 @@ fn runtime_dispatch_submit(runtime: &mut UiAiRuntime, node_idx: u32) -> Result<(
 
 fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<ffi::RuntimeFrameResult, String> {
     let metrics = runtime.text_metrics.clone();
-    let commit = runtime.state.commit_microtask_batch(|node_idx, text| {
-        metrics.get(&node_idx).copied().or_else(|| {
-            (!text.is_empty()).then_some((text.chars().count() as f32 * 8.0, 18.0))
-        })
+    let commit = runtime.state.commit_microtask_batch(|node_idx, _text| {
+        metrics.get(&node_idx).copied()
     }).map_err(error_string)?;
     Ok(ffi::RuntimeFrameResult {
         dirty_flag: commit.dirty as u8,
