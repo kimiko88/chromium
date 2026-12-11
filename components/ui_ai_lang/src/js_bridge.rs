@@ -1216,13 +1216,22 @@ impl RuntimeState {
     /// caller commits the batch through commit_microtask_batch(), after which
     /// values are visible through DynamicPatchTable and input events are
     /// delivered to the existing JS bridge queue.
+    pub fn validate_autofill_targets(
+        &self,
+        node_indices: &[u32],
+    ) -> Result<(), RuntimeError> {
+        for node_idx in node_indices {
+            self.ensure_node_kind(*node_idx as usize, &[NodeKind::Input])?;
+        }
+        Ok(())
+    }
+
     pub fn apply_autofill_batch(
         &mut self,
         patches: &[(u32, String)],
     ) -> Result<(), RuntimeError> {
-        for (node_idx, _) in patches {
-            self.ensure_node_kind(*node_idx as usize, &[NodeKind::Input])?;
-        }
+        let node_indices = patches.iter().map(|(node_idx, _)| *node_idx).collect::<Vec<_>>();
+        self.validate_autofill_targets(&node_indices)?;
         for (node_idx, value) in patches {
             self.dispatch_input_event(*node_idx as usize, value.clone())?;
         }
