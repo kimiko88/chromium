@@ -51,6 +51,11 @@ mod ffi {
         fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> String;
         fn runtime_get_box_for_node(runtime: &UiAiRuntime, node_idx: u32) -> String;
         fn runtime_resolve_id(runtime: &UiAiRuntime, id: &str) -> i64;
+        fn runtime_resolve_unique_attribute(
+            runtime: &UiAiRuntime,
+            name: &str,
+            value: &str,
+        ) -> i64;
         fn runtime_get_node_info(runtime: &UiAiRuntime, node_idx: u32) -> String;
         fn runtime_get_text(runtime: &UiAiRuntime, node_idx: u32) -> String;
         fn runtime_get_value(runtime: &UiAiRuntime, node_idx: u32) -> String;
@@ -197,6 +202,16 @@ fn runtime_get_box_for_node(runtime: &UiAiRuntime, node_idx: u32) -> String {
 }
 fn runtime_resolve_id(runtime: &UiAiRuntime, id: &str) -> i64 {
     runtime.state.resolve_id(id).map(|value| value as i64).unwrap_or(-1)
+}
+
+fn runtime_resolve_unique_attribute(
+    runtime: &UiAiRuntime,
+    name: &str,
+    value: &str,
+) -> i64 {
+    runtime.state.resolve_unique_legacy_attribute(name, value)
+        .map(|index| index as i64)
+        .unwrap_or(-1)
 }
 
 fn runtime_get_node_info(runtime: &UiAiRuntime, node_idx: u32) -> String {
