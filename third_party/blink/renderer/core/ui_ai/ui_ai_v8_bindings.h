@@ -33,6 +33,7 @@ struct UiAiPaintFrame {
   uint32_t record_size = 0;
   float content_width = 0.0f;
   float content_height = 0.0f;
+  uint64_t generation = 0;
 };
 
 // Installs window.__uiaiHost into one V8 context and owns its opaque Rust
@@ -86,6 +87,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   void DispatchSubmit(uint32_t node_idx);
 
   bool RequiresBlinkFallback() const;
+  uint64_t PaintGeneration() const;
   std::optional<UiAiPaintFrame> BuildPaintFrame() const;
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
   std::array<uint32_t, 3> ReadSharedFlags() const;
