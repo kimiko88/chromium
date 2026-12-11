@@ -111,6 +111,7 @@ impl PaintStream {
     pub fn data_bytes(&self) -> &[u8] { &self.data }
 
     fn push(&mut self, op: PaintOp) {
+        debug_assert_eq!(std::mem::size_of::<PaintOp>(), 100);
         self.op_bytes.extend_from_slice(&op.opcode.to_le_bytes());
         self.op_bytes.extend_from_slice(&op.flags.to_le_bytes());
         self.op_bytes.extend_from_slice(&op.resource_id.to_le_bytes());
