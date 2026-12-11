@@ -486,8 +486,10 @@ bool UiAiV8Bindings::QueueTranslations(
       }
 
       std::string utf8 = text.Utf8();
-      if (utf8.size() >
-          std::numeric_limits<uint32_t>::max() - packed_utf8.size()) {
+      const size_t max_packed_size =
+          std::numeric_limits<uint32_t>::max();
+      if (packed_utf8.size() > max_packed_size ||
+          utf8.size() > max_packed_size - packed_utf8.size()) {
         return false;
       }
       packed_utf8.append(utf8);
