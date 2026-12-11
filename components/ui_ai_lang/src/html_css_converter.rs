@@ -1091,8 +1091,13 @@ fn convert_node(
     add_element_attributes(&mut node, legacy, ctx);
     // Preserve only lightweight selector attributes required by the legacy JS
     // shim. They are metadata on the immutable scene node, not a mutable DOM.
+    node.props.push(Property {
+        key: PropertyKey::LegacyAttribute,
+        value: PropertyValue::String(format!("tagName={}", legacy.tag)),
+        binding: BindingMode::Literal,
+    });
     for (name, value) in &legacy.attributes {
-        if name.starts_with("data-") || name == "name" {
+        if name.starts_with("data-") || matches!(name.as_str(), "name" | "value") {
             node.props.push(Property {
                 key: PropertyKey::LegacyAttribute,
                 value: PropertyValue::String(format!("{name}={value}")),
