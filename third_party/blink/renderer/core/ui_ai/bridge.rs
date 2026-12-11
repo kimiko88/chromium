@@ -106,6 +106,11 @@ mod ffi {
         fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<RuntimeFrameResult>;
         fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<RuntimePaintFrame>;
         fn runtime_paint_generation(runtime: &UiAiRuntime) -> u64;
+        fn runtime_update_viewport(
+            runtime: &mut UiAiRuntime,
+            width: f32,
+            height: f32,
+        ) -> Result<()>;
         fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String;
     }
 }
@@ -534,6 +539,15 @@ fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<ffi::RuntimePaintFrame, S
 
 fn runtime_paint_generation(runtime: &UiAiRuntime) -> u64 {
     runtime.state.paint_generation()
+}
+
+fn runtime_update_viewport(
+    runtime: &mut UiAiRuntime,
+    width: f32,
+    height: f32,
+) -> Result<(), String> {
+    let next = constraints(width, height)?;
+    runtime.state.update_constraints(next).map(|_| ()).map_err(error_string)
 }
 
 fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String {
