@@ -27,7 +27,7 @@ std::string FromRustString(const rust::String& value) {
 
 v8::Local<v8::String> JsonString(v8::Isolate* isolate,
                                  const std::string& json) {
-  return V8String(isolate, String::FromUTF8(json));
+  return V8String(isolate, String::FromUtf8(json));
 }
 
 std::optional<uint32_t> ToUint32(v8::Local<v8::Value> value,
@@ -260,8 +260,6 @@ void UiAiV8Bindings::SetReturnJson(
 }
 
 void UiAiV8Bindings::QueueText(uint32_t node_idx, const String& value) {
-  const std::string utf8(value.Utf8().data());
-  ui_ai::runtime_queue_text(*runtime_, node_idx, ToRustStr(utf8));
   if (!text_measure_) {
     throw std::runtime_error(
         "textContent update requires a Blink shaping/measurement callback");
@@ -270,6 +268,8 @@ void UiAiV8Bindings::QueueText(uint32_t node_idx, const String& value) {
   if (!size) {
     throw std::runtime_error("Blink could not measure the updated UI-AI text");
   }
+  const std::string utf8(value.Utf8().data());
+  ui_ai::runtime_queue_text(*runtime_, node_idx, ToRustStr(utf8));
   ui_ai::runtime_set_text_metrics(*runtime_, node_idx, size->width(),
                                   size->height());
   commit_scheduled_ = true;
