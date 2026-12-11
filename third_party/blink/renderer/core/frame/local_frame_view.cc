@@ -3398,8 +3398,13 @@ void LocalFrameView::RunPaintLifecyclePhase(PaintBenchmarkMode benchmark_mode) {
   // While printing or capturing a paint preview of a document, the paint walk
   // is done into a special canvas. There is no point doing a normal paint step
   // (or animations update) when in this mode.
-  if (AnyFrameIsPrintingOrPaintingPreview())
+  if (AnyFrameIsPrintingOrPaintingPreview()) {
+    if (ui_ai_compositor_layer_) {
+      ui_ai_compositor_layer_->layer()->RemoveFromParent();
+      ui_ai_compositor_layer_.reset();
+    }
     return;
+  }
 
   bool needed_full_update = false;
   {
@@ -3834,8 +3839,8 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
   // Until those nodes are explicitly bridged, every other case must stay on
   // Blink rather than display a UI-AI surface at the wrong document position.
   if (!runtime || !runtime->IsActive() || !root_layer ||
-      !frame_->IsMainFrame() || !page || !layout_view ||
-      !frame_->GetDocument() ||
+      !frame_->IsMainFrame() || frame_->Tree().FirstChild() ||
+      !page || !layout_view || !frame_->GetDocument() ||
       !scrollable_areas_with_scroll_node_.empty() ||
       frame_->LayoutZoomFactor() != 1.0f ||
       page->GetVisualViewport().Scale() != 1.0f) {
