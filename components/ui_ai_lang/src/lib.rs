@@ -11,6 +11,7 @@
 pub mod blink_wire;
 pub mod html_css_converter;
 pub mod hybrid_scene;
+pub mod js_bridge;
 pub mod layout;
 pub mod parser;
 pub mod sgbin;
