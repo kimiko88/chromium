@@ -11,6 +11,8 @@
 
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
+#include "base/memory/scoped_refptr.h"
+#include "cc/layers/layer.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkImage.h"
 
@@ -32,6 +34,13 @@ class UiaiPaintController final {
               base::span<const uint8_t> data,
               SkCanvas* canvas,
               const ImageResolver& image_resolver = ImageResolver()) const;
+
+  // Updates only existing cc::Layer properties for compositor-safe PaintOps.
+  // The caller supplies node-index -> layer mapping built with the last
+  // LayoutRequired frame. This deliberately does not trigger layout.
+  bool ApplyCompositorOnly(
+      base::span<const uint8_t> op_bytes,
+      base::span<const scoped_refptr<cc::Layer>> node_layers) const;
 
   // Exports the same operation stream to a native PDF page. The caller must
   // request a page-constrained PaintOp stream from the Rust hybrid layout
