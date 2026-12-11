@@ -680,6 +680,8 @@
     return null;
   }
 
+  const originalQuerySelectorAll = typeof document !== "undefined" && document.querySelectorAll
+    ? document.querySelectorAll.bind(document) : null;
   const originalAddEventListener = typeof document !== "undefined" && document.addEventListener
     ? document.addEventListener.bind(document) : null;
   const originalRemoveEventListener = typeof document !== "undefined" && document.removeEventListener
@@ -739,6 +741,39 @@
       });
     }
   }
+
+  function capturePreservedState(reason) {
+    const formValues = Object.create(null);
+    if (IS_LEGACY_PAGE && originalQuerySelectorAll) {
+      for (const element of originalQuerySelectorAll("input,textarea,select")) {
+        const id = element.id ? String(element.id) : "";
+        const name = element.name ? String(element.name) : "";
+        const key = id || name;
+        if (!key) continue;
+        formValues[key] = String(element.value ?? "");
+      }
+    }
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const selectionStart = active && typeof active.selectionStart === "number"
+      ? active.selectionStart : null;
+    const selectionEnd = active && typeof active.selectionEnd === "number"
+      ? active.selectionEnd : null;
+    return JSON.stringify({
+      reason: String(reason || "unsupported DOM mutation"),
+      formValues,
+      scrollX: Number(globalThis.scrollX) || 0,
+      scrollY: Number(globalThis.scrollY) || 0,
+      focusedElementId: active && active.id ? String(active.id) : null,
+      selectionStart,
+      selectionEnd,
+    });
+  }
+
+  Object.defineProperty(globalThis, "__uiaiCapturePreservedState", {
+    configurable: false,
+    enumerable: false,
+    value: capturePreservedState,
+  });
 
   // A convenient explicit entry point for native pages. Converted legacy
   // pages use the same uiai API plus the document/facade compatibility layer.
