@@ -70,7 +70,7 @@ pub enum PropertyKey {
     Direction = 41, IntrinsicWidth = 42, IntrinsicHeight = 43, Anchor = 44,
     OffsetX = 45, OffsetY = 46, Shadow = 47, NodeId = 48,
     GridColumns = 49, GridRows = 50, Role = 51, BackdropBlur = 52, FormMethod = 53,
-    ColumnGap = 54, RowGap = 55, TraitUse = 56, Condition = 57, Source = 58, TextAs = 59, Offset = 60, View = 61, SpacerMin = 62, Blend = 63, OnClick = 64, OnHover = 65,
+    ColumnGap = 54, RowGap = 55, TraitUse = 56, Condition = 57, Source = 58, TextAs = 59, Offset = 60, View = 61, SpacerMin = 62, Blend = 63, OnClick = 64, OnHover = 65, LegacyAttribute = 66, Display = 67,
 }
 impl PropertyKey {
     pub fn from_raw(value: u16) -> Option<Self> {
@@ -92,7 +92,7 @@ impl PropertyKey {
             54 => Self::ColumnGap, 55 => Self::RowGap,
             56 => Self::TraitUse, 57 => Self::Condition, 58 => Self::Source, 59 => Self::TextAs,
             60 => Self::Offset, 61 => Self::View, 62 => Self::SpacerMin, 63 => Self::Blend,
-            64 => Self::OnClick, 65 => Self::OnHover,
+            64 => Self::OnClick, 65 => Self::OnHover, 66 => Self::LegacyAttribute, 67 => Self::Display,
             _ => return None,
         })
     }
@@ -119,6 +119,7 @@ impl PropertyKey {
             Self::ColumnGap => "column_gap", Self::RowGap => "row_gap",
             Self::TraitUse => "use", Self::Condition => "condition", Self::Source => "src", Self::TextAs => "as", Self::Offset => "offset", Self::View => "view", Self::SpacerMin => "min",
             Self::Blend => "blend", Self::OnClick => "on_click", Self::OnHover => "on_hover",
+            Self::LegacyAttribute => "legacy_attribute", Self::Display => "display",
         }
     }
 }
@@ -315,7 +316,7 @@ fn write_node(node: &SceneNode, depth: usize, out: &mut String, signals: &[Signa
         }
     }
     for prop in &node.props {
-        if prop.key == PropertyKey::Condition { continue; }
+        if matches!(prop.key, PropertyKey::Condition | PropertyKey::LegacyAttribute) { continue; }
         match prop.binding {
             BindingMode::Signal(signal) if signals.get(signal as usize)
                 .is_some_and(|value| value.kind == SignalKind::Bool) => {
