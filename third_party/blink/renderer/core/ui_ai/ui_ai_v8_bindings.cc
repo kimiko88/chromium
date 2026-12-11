@@ -354,9 +354,11 @@ void UiAiV8Bindings::QueueText(uint32_t node_idx, const String& value) {
     throw std::runtime_error("Blink could not measure the updated UI-AI text");
   }
   const std::string utf8 = value.Utf8();
-  ui_ai::runtime_queue_text(*runtime_, node_idx, ToRustStr(utf8));
+  // Validate/store Blink's fresh measurement before exposing the text patch
+  // to the batch. A failed metric update must not leave an orphan mutation.
   ui_ai::runtime_set_text_metrics(*runtime_, node_idx, size->width(),
                                   size->height());
+  ui_ai::runtime_queue_text(*runtime_, node_idx, ToRustStr(utf8));
   commit_scheduled_ = true;
   ScheduleFrameCommit();
 }
