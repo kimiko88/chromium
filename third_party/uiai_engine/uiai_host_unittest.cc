@@ -88,6 +88,31 @@ TEST(UiAiCompositorLayerTest, RecordsRasterizedFrameIntoCcDisplayList) {
   EXPECT_EQ(pixels.getColor(0, 0), SK_ColorTRANSPARENT);
 }
 
+TEST(UiAiCompositorLayerTest, ReusesImageForAnUnchangedPaintGeneration) {
+  UiAiCompositorLayer layer;
+  std::vector<uint8_t> red_operations;
+  std::vector<uint8_t> blue_operations;
+  AppendOp(&red_operations, 1, {0, 0, 16, 16}, EmptyValues(), 0xff0000ff);
+  AppendOp(&blue_operations, 1, {0, 0, 16, 16}, EmptyValues(), 0x0000ffff);
+
+  ASSERT_TRUE(layer.UpdateFrame(red_operations, {}, 16.0f, 16.0f, 1.0f, 7));
+  EXPECT_EQ(layer.paint_generation(), 7u);
+  // A changed buffer without a new generation violates the runtime contract;
+  // the existing immutable image must be reused without replaying the buffer.
+  EXPECT_TRUE(layer.UpdateFrame(blue_operations, {}, 16.0f, 16.0f, 1.0f, 7));
+
+  auto display_list = layer.PaintContentsToDisplayList();
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+  display_list->Raster(surface->getCanvas());
+  surface->flushAndSubmit();
+
+  SkPixmap pixels;
+  ASSERT_TRUE(surface->peekPixels(&pixels));
+  EXPECT_EQ(pixels.getColor(8, 8), SK_ColorRED);
+}
+
 TEST(UiAiCompositorLayerTest, FailedFrameKeepsLastCommittedImage) {
   UiAiCompositorLayer layer;
   std::vector<uint8_t> operations;
