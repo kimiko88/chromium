@@ -376,6 +376,21 @@ impl ProjectionSnapshot {
         &mut self.flat_text
     }
 
+    /// Apply translated payloads without changing preorder identity, parent
+    /// links, node kinds or layout geometry.
+    pub fn apply_translations(
+        &mut self,
+        patches: &[(u32, String)],
+    ) -> Result<(), ProjectionError> {
+        self.flat_text.apply_translations(patches)?;
+        for (node_idx, translated) in patches {
+            let node = self.nodes.get_mut(*node_idx as usize)
+                .ok_or(ProjectionError::InvalidTranslationTarget(*node_idx))?;
+            node.payload = Some(translated.clone());
+        }
+        Ok(())
+    }
+
     pub fn build_ax_tree_update(&self) -> AXTreeUpdateProjection {
         let mut output = Vec::with_capacity(self.nodes.len() + 1);
         let root_children = self.nodes.first().map(|root| {
@@ -1385,6 +1400,24 @@ impl FlatTextIndex {
         self.apply_translations(patches)
     }
 
+    /// Emit selection highlight rectangles as native UI-AI PaintOps. The
+    /// consumer can append this stream to the inspector/selection overlay.
+    pub fn selection_paint_stream(
+        &self,
+        selection: &TextSelection,
+        color: u32,
+    ) -> Result<PaintStream, ProjectionError> {
+        let mut stream = PaintStream::default();
+        for highlight in &selection.highlight_rects {
+            let rect = highlight.rect;
+            stream.draw_overlay_rect(
+                [rect.x, rect.y, rect.width, rect.height],
+                color,
+            )?;
+        }
+        Ok(stream)
+    }
+
     pub fn extract_translatable_units(&self) -> Vec<TranslatableUnit> {
         self.leaves
             .iter()
@@ -1930,6 +1963,8 @@ mod tests {
         assert!(copied.contains("Ricerca"));
         assert!(copied.contains("nativa"));
         assert!(!copied.contains("\n"));
+        let paint = index.selection_paint_stream(&selected, 0x3399ffff).expect("selection PaintOps");
+        assert_eq!(paint.ops.len(), selected.highlight_rects.len());
     }
 
     #[test]
@@ -1973,8 +2008,10 @@ mod tests {
             .iter()
             .map(|unit| (unit.node_idx, format!("{} tradotto", unit.text)))
             .collect::<Vec<_>>();
-        projection.flat_text_index_mut().apply_translations(&patches).expect("translate");
+        let node_count_before = projection.nodes.len();
+        projection.apply_translations(&patches).expect("translate");
         assert!(projection.flat_text_index().full_text.contains("Ricerca  tradotto"));
+        assert_eq!(projection.nodes.len(), node_count_before);
         assert_eq!(
             projection.flat_text_index().extract_translatable_units().iter().map(|unit| unit.node_idx).collect::<Vec<_>>(),
             ids
