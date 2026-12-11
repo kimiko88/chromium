@@ -549,7 +549,8 @@
   }
 
   function queryLegacySelector(selector, scopeNodeIdx) {
-    if (scopeNodeIdx != null && typeof HOST.queryLegacyDescendant === "function") {
+    if (scopeNodeIdx != null) {
+      if (typeof HOST.queryLegacyDescendant !== "function") return null;
       const child = HOST.queryLegacyDescendant(scopeNodeIdx, selector);
       return child == null ? null : getFacade(Number(child));
     }
@@ -564,7 +565,7 @@
       const name = attrMatch[1];
       if (name !== "name" && !name.startsWith("data-")) return null;
       const value = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? null;
-      const matches = hostQueryAttribute(name, value);
+      const matches = hostQueryAttribute(name, value == null ? "" : value);
       if (!Array.isArray(matches) || matches.length === 0) return null;
       return getFacade(Number(matches[0]));
     }
@@ -573,21 +574,18 @@
     return null;
   }
 
-  const originalGetElementById = typeof document !== "undefined" && document.getElementById
-    ? document.getElementById.bind(document) : null;
-  const originalQuerySelector = typeof document !== "undefined" && document.querySelector
-    ? document.querySelector.bind(document) : null;
   const originalAddEventListener = typeof document !== "undefined" && document.addEventListener
     ? document.addEventListener.bind(document) : null;
+  const originalRemoveEventListener = typeof document !== "undefined" && document.removeEventListener
+    ? document.removeEventListener.bind(document) : null;
   const documentListeners = new Map();
 
-  if (typeof document !== "undefined") {
+  if (HOST.isLegacyPage && typeof document !== "undefined") {
     Object.defineProperty(document, "getElementById", {
       configurable: true,
       value(id) {
         const index = hostResolveId(String(id));
-        if (index != null) return getFacade(Number(index));
-        return originalGetElementById ? originalGetElementById(id) : null;
+        return index == null ? null : getFacade(Number(index));
       },
     });
 
@@ -595,10 +593,7 @@
       configurable: true,
       value(selector) {
         const facade = queryLegacySelector(String(selector), null);
-        if (facade) return facade;
-        // Unsupported selectors fall through only to an existing native DOM
-        // node. The shim never constructs a replacement DOM tree.
-        return originalQuerySelector ? originalQuerySelector(selector) : null;
+        return facade;
       },
     });
 
@@ -613,13 +608,13 @@
             documentListeners.set(token, { eventType, callback, unsubscribe, options });
             return;
           }
-          return originalAddEventListener(type, callback, options);
+          // Unsupported event types are deliberately not routed through the
+          // legacy facade. They remain handled by Blink's normal event path.
         },
       });
     }
 
-    if (document.removeEventListener) {
-      const originalRemoveEventListener = document.removeEventListener.bind(document);
+    if (originalRemoveEventListener) {
       Object.defineProperty(document, "removeEventListener", {
         configurable: true,
         value(type, callback, options) {
