@@ -220,6 +220,19 @@ bool UiAiDocumentHost::StorePostHydrationSnapshot(
   return true;
 }
 
+bool UiAiDocumentHost::SnapshotHydratedSceneIfReady(
+    const std::string& document_token,
+    const std::string& partition_key,
+    const std::string& pathname,
+    base::span<const uint8_t> effective_sgbin,
+    uint64_t now_ms,
+    uint64_t scene_fingerprint) {
+  if (!IsHydrationReady(document_token, scene_fingerprint, now_ms))
+    return false;
+  return StorePostHydrationSnapshot(
+      partition_key, pathname, effective_sgbin, now_ms, scene_fingerprint);
+}
+
 bool UiAiDocumentHost::MapPostHydrationSnapshot(
     const std::string& partition_key,
     const std::string& pathname) {
