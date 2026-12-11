@@ -28,7 +28,22 @@ source_set("uiai_document_host") {
   deps = [
     ":uiai_engine",
     ":uiai_paint_controller",
+    ":uiai_projection_adapter",
     "//base",
+  ]
+}
+
+source_set("uiai_projection_adapter") {
+  sources = [
+    "uiai_projection_adapter.cc",
+    "uiai_projection_adapter.h",
+  ]
+  deps = [
+    "//base",
+    "//components/autofill/core/common",
+    "//ui/accessibility:ax_base",
+    "//ui/gfx/geometry",
+    "//url",
   ]
 }
 
@@ -49,7 +64,10 @@ source_set("uiai_paint_controller") {
 
 test("uiai_engine_unittests") {
   testonly = true
-  sources = [ "uiai_host_unittest.cc" ]
+  sources = [
+    "uiai_host_unittest.cc",
+    "uiai_projection_adapter_unittest.cc",
+  ]
   deps = [
     ":uiai_document_host",
     ":uiai_engine",
