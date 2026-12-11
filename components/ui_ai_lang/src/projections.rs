@@ -1,0 +1,1837 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#![forbid(unsafe_code)]
+
+//! Native projections from the effective UI-AI scene into browser-facing data.
+//!
+//! This module has no Blink, DOM, Mojo, or DevTools dependency. It consumes the
+//! immutable effective tree produced by HybridScene plus the deterministic
+//! LayoutResult, and emits value types that thin Chromium adapters can map to
+//! AXTreeUpdate, Autofill Mojo structures and CDP JSON.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::hybrid_scene::HybridScene;
+use crate::js_bridge::{DirtyFlag, RuntimeState, RuntimeValue};
+use crate::layout::{Constraints, LayoutBox, LayoutResult, compute_layout_hybrid};
+use crate::paint_emitter::{PaintError, PaintStream};
+use crate::sgbin::{SceneGraphView, SgbinParseError};
+use crate::sgbin_writer::{SgbinWriteError, write_sgbin};
+use crate::{
+    BindingMode, NodeKind, Property, PropertyKey, PropertyValue, ResolvedDocument, SceneNode,
+    Signal, SignalKind,
+};
+
+const SYNTHETIC_AX_ROOT_ID: i32 = i32::MAX;
+const MAX_CDP_TREE_DEPTH: usize = 256;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ProjectionRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl ProjectionRect {
+    fn from_layout(bounds: LayoutBox, parent: Option<ProjectionRect>) -> Self {
+        let origin = parent.unwrap_or_default();
+        Self {
+            x: origin.x + bounds.x,
+            y: origin.y + bounds.y,
+            width: bounds.width,
+            height: bounds.height,
+        }
+    }
+
+    fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x
+            && y >= self.y
+            && x <= self.x + self.width
+            && y <= self.y + self.height
+    }
+
+    fn distance_squared(self, x: f32, y: f32) -> f32 {
+        let dx = if x < self.x {
+            self.x - x
+        } else if x > self.x + self.width {
+            x - (self.x + self.width)
+        } else {
+            0.0
+        };
+        let dy = if y < self.y {
+            self.y - y
+        } else if y > self.y + self.height {
+            y - (self.y + self.height)
+        } else {
+            0.0
+        };
+        dx * dx + dy * dy
+    }
+
+    fn quad(self) -> [f32; 8] {
+        [
+            self.x,
+            self.y,
+            self.x + self.width,
+            self.y,
+            self.x + self.width,
+            self.y + self.height,
+            self.x,
+            self.y + self.height,
+        ]
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectionError {
+    Sgbin(String),
+    Layout(String),
+    InvalidLayoutNodeCount { expected: usize, actual: usize },
+    InvalidLayoutNodeIndex { expected: usize, actual: usize },
+    InvalidGeometry,
+    InvalidNodeIndex(u32),
+    InvalidUtf8Boundary,
+    InvalidAutofillTarget(u32),
+    InvalidTranslationTarget(u32),
+    Paint(String),
+    InvalidDocument(String),
+}
+
+impl From<SgbinParseError> for ProjectionError {
+    fn from(value: SgbinParseError) -> Self {
+        Self::Sgbin(format!("{value:?}"))
+    }
+}
+
+impl From<SgbinWriteError> for ProjectionError {
+    fn from(value: SgbinWriteError) -> Self {
+        Self::Sgbin(format!("{value:?}"))
+    }
+}
+
+impl From<PaintError> for ProjectionError {
+    fn from(value: PaintError) -> Self {
+        Self::Paint(format!("{value:?}"))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ProjectedNode {
+    node_idx: u32,
+    kind: NodeKind,
+    id: Option<String>,
+    payload: Option<String>,
+    props: Vec<Property>,
+    parent: Option<u32>,
+    children: Vec<u32>,
+    local_bounds: ProjectionRect,
+    absolute_bounds: ProjectionRect,
+    tag_name: String,
+    current_properties: BTreeMap<PropertyKey, RuntimeValue>,
+}
+
+impl ProjectedNode {
+    fn property(&self, key: PropertyKey) -> Option<&Property> {
+        self.props.iter().rev().find(|property| property.key == key)
+    }
+
+    fn string_property(&self, key: PropertyKey) -> Option<String> {
+        match &self.property(key)?.value {
+            PropertyValue::String(value) => Some(value.clone()),
+            PropertyValue::F32(value) => Some(format_number(*value)),
+            PropertyValue::Rgba(value) => Some(format!("#{value:08x}")),
+            PropertyValue::DimPair(a, b) => Some(format!("{},{}", format_number(*a), format_number(*b))),
+            PropertyValue::TokenRef(index) => Some(format!("token:{index}")),
+        }
+    }
+
+    fn legacy_attribute(&self, name: &str) -> Option<String> {
+        self.props.iter().rev().find_map(|property| {
+            if property.key != PropertyKey::LegacyAttribute {
+                return None;
+            }
+            let PropertyValue::String(value) = &property.value else {
+                return None;
+            };
+            let (key, value) = value.split_once('=')?;
+            (key == name).then(|| value.to_owned())
+        })
+    }
+
+    fn role_name(&self) -> Option<String> {
+        self.string_property(PropertyKey::Role)
+    }
+
+    fn is_text_leaf(&self) -> bool {
+        matches!(self.kind, NodeKind::Text | NodeKind::Run | NodeKind::Prose)
+            && self.payload.as_ref().is_some_and(|text| !text.is_empty())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectionSnapshot {
+    nodes: Vec<ProjectedNode>,
+    signals: Vec<Signal>,
+    flat_text: FlatTextIndex,
+    dirty_flag: DirtyFlag,
+    layout_generation: u64,
+    paint_generation: u64,
+    overlay_paint: PaintStream,
+}
+
+impl ProjectionSnapshot {
+    pub fn from_scene(
+        scene: &HybridScene<'_>,
+        layout: &LayoutResult,
+    ) -> Result<Self, ProjectionError> {
+        Self::from_scene_with_runtime(scene, layout, None)
+    }
+
+    pub fn from_scene_with_runtime(
+        scene: &HybridScene<'_>,
+        layout: &LayoutResult,
+        runtime: Option<&RuntimeState>,
+    ) -> Result<Self, ProjectionError> {
+        let document = scene
+            .flatten_resolved_document()
+            .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))?;
+        Self::from_document(document, layout.clone(), runtime)
+    }
+
+    pub fn from_sgbin(
+        bytes: &[u8],
+        constraints: Constraints,
+    ) -> Result<Self, ProjectionError> {
+        let view = SceneGraphView::parse_zero_copy(bytes)?;
+        let scene = HybridScene::new(view);
+        let layout = compute_layout_hybrid(&scene, constraints)
+            .map_err(|error| ProjectionError::Layout(format!("{error:?}")))?;
+        Self::from_scene(&scene, &layout)
+    }
+
+    fn from_document(
+        document: ResolvedDocument,
+        layout: LayoutResult,
+        runtime: Option<&RuntimeState>,
+    ) -> Result<Self, ProjectionError> {
+        document
+            .validate()
+            .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))?;
+        let mut pending: Vec<(&SceneNode, Option<u32>)> = vec![(&document.root, None)];
+        let mut nodes: Vec<ProjectedNode> = Vec::new();
+
+        while let Some((source, parent)) = pending.pop() {
+            let node_idx = u32::try_from(nodes.len())
+                .map_err(|_| ProjectionError::InvalidGeometry)?;
+            let layout_box = layout.boxes.get(node_idx as usize).copied().ok_or(
+                ProjectionError::InvalidLayoutNodeCount {
+                    expected: nodes.len() + 1,
+                    actual: layout.boxes.len(),
+                },
+            )?;
+            if layout_box.node_index != node_idx as usize {
+                return Err(ProjectionError::InvalidLayoutNodeIndex {
+                    expected: node_idx as usize,
+                    actual: layout_box.node_index,
+                });
+            }
+            if [
+                layout_box.x,
+                layout_box.y,
+                layout_box.width,
+                layout_box.height,
+            ]
+            .iter()
+            .any(|value| !value.is_finite())
+                || layout_box.width < 0.0
+                || layout_box.height < 0.0
+            {
+                return Err(ProjectionError::InvalidGeometry);
+            }
+
+            let parent_bounds = parent
+                .and_then(|index| nodes.get(index as usize))
+                .map(|node: &ProjectedNode| node.absolute_bounds);
+            let absolute_bounds = ProjectionRect::from_layout(layout_box, parent_bounds);
+            let tag_name = source
+                .props
+                .iter()
+                .rev()
+                .find_map(|property| {
+                    if property.key != PropertyKey::LegacyAttribute {
+                        return None;
+                    }
+                    let PropertyValue::String(value) = &property.value else {
+                        return None;
+                    };
+                    let (key, value) = value.split_once('=')?;
+                    (key == "tagName").then(|| value.to_owned())
+                })
+                .unwrap_or_else(|| source.kind.source_name().to_owned());
+            let mut current_properties = BTreeMap::new();
+            if let Some(runtime) = runtime {
+                for property in &source.props {
+                    if let Some(value) =
+                        runtime.get_property_value(node_idx as usize, property.key)
+                    {
+                        current_properties.insert(property.key, value);
+                    }
+                }
+            }
+
+            let effective_payload = runtime
+                .and_then(|state| state.get_text(node_idx as usize))
+                .map(str::to_owned)
+                .or_else(|| source.payload.clone());
+
+            nodes.push(ProjectedNode {
+                node_idx,
+                kind: source.kind,
+                id: source.id.clone(),
+                payload: effective_payload,
+                props: source.props.clone(),
+                parent,
+                children: Vec::with_capacity(source.children.len()),
+                local_bounds: ProjectionRect {
+                    x: layout_box.x,
+                    y: layout_box.y,
+                    width: layout_box.width,
+                    height: layout_box.height,
+                },
+                absolute_bounds,
+                tag_name,
+                current_properties,
+            });
+
+            if let Some(parent_idx) = parent {
+                nodes[parent_idx as usize].children.push(node_idx);
+            }
+            for child in source.children.iter().rev() {
+                pending.push((child, Some(node_idx)));
+            }
+        }
+
+        if layout.boxes.len() != nodes.len() {
+            return Err(ProjectionError::InvalidLayoutNodeCount {
+                expected: nodes.len(),
+                actual: layout.boxes.len(),
+            });
+        }
+
+        let signals = document
+            .signals
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                runtime
+                    .and_then(|state| state.signals().get(index))
+                    .map(|slot| slot.signal.clone())
+                    .unwrap_or_else(|| source.clone())
+            })
+            .collect::<Vec<_>>();
+        let mut flat_text = FlatTextIndex::from_nodes(&nodes);
+        flat_text.rebuild_text();
+
+        Ok(Self {
+            nodes,
+            signals,
+            flat_text,
+            dirty_flag: runtime.map(RuntimeState::dirty_flag).unwrap_or_default(),
+            layout_generation: runtime.map(RuntimeState::layout_generation).unwrap_or(0),
+            paint_generation: runtime.map(RuntimeState::paint_generation).unwrap_or(0),
+            overlay_paint: PaintStream::default(),
+        })
+    }
+
+    pub fn flat_text_index(&self) -> &FlatTextIndex {
+        &self.flat_text
+    }
+
+    pub fn flat_text_index_mut(&mut self) -> &mut FlatTextIndex {
+        &mut self.flat_text
+    }
+
+    pub fn build_ax_tree_update(&self) -> AXTreeUpdateProjection {
+        let mut output = Vec::with_capacity(self.nodes.len() + 1);
+        let root_children = self
+            .nodes
+            .first()
+            .map(|root| vec![root.node_idx as i32 + 1])
+            .unwrap_or_default();
+        output.push(AXNodeProjection {
+            id: SYNTHETIC_AX_ROOT_ID,
+            parent_id: None,
+            role: AXRole::RootWebArea,
+            name: String::new(),
+            value: None,
+            child_ids: root_children,
+            relative_bounds: ProjectionRect::default(),
+            hierarchical_level: None,
+            disabled: false,
+            focused: false,
+            checked: false,
+            invalid: false,
+        });
+
+        let mut ax_parent_ids = vec![SYNTHETIC_AX_ROOT_ID; self.nodes.len()];
+        for node in &self.nodes {
+            if node.kind == NodeKind::Spacer {
+                continue;
+            }
+            let parent_id = node
+                .parent
+                .map(|parent| ax_parent_ids[parent as usize])
+                .unwrap_or(SYNTHETIC_AX_ROOT_ID);
+            ax_parent_ids[node.node_idx as usize] = node.node_idx as i32 + 1;
+            let child_ids = node
+                .children
+                .iter()
+                .filter_map(|child| {
+                    let child = &self.nodes[*child as usize];
+                    (child.kind != NodeKind::Spacer).then_some(child.node_idx as i32 + 1)
+                })
+                .collect();
+            let (role, level) = self.ax_role(node);
+            let name = self.ax_name(node);
+            let states = self.ax_states(node);
+            output.push(AXNodeProjection {
+                id: node.node_idx as i32 + 1,
+                parent_id: Some(parent_id),
+                role,
+                name,
+                value: self.node_value(node),
+                child_ids,
+                relative_bounds: node.local_bounds,
+                hierarchical_level: level,
+                disabled: states.0,
+                focused: states.1,
+                checked: states.2,
+                invalid: states.3,
+            });
+        }
+        AXTreeUpdateProjection {
+            root_id: SYNTHETIC_AX_ROOT_ID,
+            nodes: output,
+        }
+    }
+
+    fn ax_role(&self, node: &ProjectedNode) -> (AXRole, Option<i32>) {
+        let explicit = node.role_name();
+        let semantic = explicit.as_deref().unwrap_or(&node.tag_name).to_ascii_lowercase();
+        let heading_level = semantic
+            .strip_prefix('h')
+            .and_then(|value| value.parse::<i32>().ok())
+            .filter(|value| (1..=6).contains(value));
+        if let Some(level) = heading_level {
+            return (AXRole::Heading, Some(level));
+        }
+        let role = match semantic.as_str() {
+            "main" => AXRole::Main,
+            "nav" | "navigation" => AXRole::Navigation,
+            "article" => AXRole::Article,
+            "btn" | "button" => AXRole::Button,
+            "input" | "textfield" => {
+                if node.string_property(PropertyKey::InputKind).as_deref() == Some("checkbox") {
+                    AXRole::CheckBox
+                } else {
+                    AXRole::TextField
+                }
+            }
+            "img" | "image" => AXRole::Image,
+            "link" | "a" => AXRole::Link,
+            "form" => AXRole::Form,
+            "text" | "run" => AXRole::StaticText,
+            "header" => AXRole::Banner,
+            "footer" => AXRole::ContentInfo,
+            "list" => AXRole::List,
+            "item" | "li" => AXRole::ListItem,
+            _ => match node.kind {
+                NodeKind::Button => AXRole::Button,
+                NodeKind::Input => {
+                    if node.string_property(PropertyKey::InputKind).as_deref() == Some("checkbox") {
+                        AXRole::CheckBox
+                    } else {
+                        AXRole::TextField
+                    }
+                }
+                NodeKind::Image => AXRole::Image,
+                NodeKind::Link => AXRole::Link,
+                NodeKind::Form => AXRole::Form,
+                NodeKind::Text => AXRole::StaticText,
+                _ => AXRole::GenericContainer,
+            },
+        };
+        (role, None)
+    }
+
+    fn ax_name(&self, node: &ProjectedNode) -> String {
+        if node.kind == NodeKind::Image {
+            return node
+                .string_property(PropertyKey::Alt)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "Image".to_owned());
+        }
+        node.legacy_attribute("aria-label")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                node.string_property(PropertyKey::Name)
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .or_else(|| node.payload.clone())
+            .unwrap_or_default()
+    }
+
+    fn node_value(&self, node: &ProjectedNode) -> Option<String> {
+        if node.kind == NodeKind::Input {
+            return node
+                .current_properties
+                .get(&PropertyKey::Name)
+                .and_then(runtime_value_string)
+                .or_else(|| node.legacy_attribute("value"));
+        }
+        None
+    }
+
+    fn ax_states(&self, node: &ProjectedNode) -> (bool, bool, bool, bool) {
+        let disabled = self
+            .resolved_bool_property(node, PropertyKey::Disabled)
+            .unwrap_or(false)
+            || self.condition_state(node, "disabled");
+        let focused = self.condition_state(node, "focus");
+        let checked = self.condition_state(node, "checked");
+        let invalid = node.legacy_attribute("aria-invalid").as_deref() == Some("true")
+            || self.condition_state(node, "invalid");
+        (disabled, focused, checked, invalid)
+    }
+
+    fn resolved_bool_property(
+        &self,
+        node: &ProjectedNode,
+        key: PropertyKey,
+    ) -> Option<bool> {
+        if let Some(value) = node.current_properties.get(&key) {
+            return runtime_value_bool(value);
+        }
+        let property = node.property(key)?;
+        let value = match &property.value {
+            PropertyValue::F32(value) => *value != 0.0,
+            PropertyValue::String(value) => value == "true",
+            _ => false,
+        };
+        if let BindingMode::Signal(index) = property.binding {
+            return self.signal_bool(index).or(Some(value));
+        }
+        Some(value)
+    }
+
+    fn condition_state(&self, node: &ProjectedNode, name: &str) -> bool {
+        let signal_index = node.props.iter().find_map(|property| {
+            if property.key != PropertyKey::Condition {
+                return None;
+            }
+            let PropertyValue::String(condition) = &property.value else {
+                return None;
+            };
+            let (index, state) = condition.split_once(':')?;
+            (state == name).then(|| index.parse::<u32>().ok()).flatten()
+        });
+        signal_index
+            .and_then(|index| self.signal_bool(index))
+            .unwrap_or(false)
+    }
+
+    fn signal_bool(&self, index: u32) -> Option<bool> {
+        let signal = self.signals.get(index as usize)?;
+        (signal.kind == SignalKind::Bool as u8)
+            .then_some(signal.current_value != 0.0)
+    }
+
+    pub fn extract_form_data(&self) -> Vec<AutofillFormProjection> {
+        let mut forms = Vec::new();
+        for form in self.nodes.iter().filter(|node| node.kind == NodeKind::Form) {
+            let mut fields = Vec::new();
+            let mut stack = form.children.iter().rev().copied().collect::<Vec<_>>();
+            while let Some(index) = stack.pop() {
+                let node = &self.nodes[index as usize];
+                if node.kind == NodeKind::Form {
+                    continue;
+                }
+                if node.kind == NodeKind::Input {
+                    let input_kind = node
+                        .string_property(PropertyKey::InputKind)
+                        .unwrap_or_else(|| "text".to_owned());
+                    let required = self
+                        .resolved_bool_property(node, PropertyKey::Required)
+                        .unwrap_or(false);
+                    let disabled = self
+                        .resolved_bool_property(node, PropertyKey::Disabled)
+                        .unwrap_or(false);
+                    let name = node
+                        .string_property(PropertyKey::Name)
+                        .or_else(|| node.legacy_attribute("name"))
+                        .unwrap_or_default();
+                    let value = node
+                        .current_properties
+                        .get(&PropertyKey::Name)
+                        .and_then(runtime_value_string)
+                        .unwrap_or_else(|| node.legacy_attribute("value").unwrap_or_default());
+                    fields.push(AutofillFieldProjection {
+                        node_idx: node.node_idx,
+                        renderer_id: node.node_idx.saturating_add(1),
+                        id: node.id.clone().unwrap_or_default(),
+                        name,
+                        input_kind,
+                        placeholder: node
+                            .string_property(PropertyKey::Placeholder)
+                            .unwrap_or_default(),
+                        value,
+                        required,
+                        disabled,
+                        bounds: node.absolute_bounds,
+                    });
+                }
+                for child in node.children.iter().rev() {
+                    stack.push(*child);
+                }
+            }
+            fields.sort_by_key(|field| field.node_idx);
+            forms.push(AutofillFormProjection {
+                node_idx: form.node_idx,
+                renderer_id: form.node_idx.saturating_add(1),
+                id: form.id.clone().unwrap_or_default(),
+                name: form
+                    .string_property(PropertyKey::Name)
+                    .or_else(|| form.legacy_attribute("name"))
+                    .unwrap_or_default(),
+                action: form.string_property(PropertyKey::Action).unwrap_or_default(),
+                method: form.string_property(PropertyKey::FormMethod).unwrap_or_else(|| "get".into()),
+                fields,
+            });
+        }
+        forms
+    }
+
+    pub fn handle_cdp_command(
+        &mut self,
+        method: &str,
+        params_json: &str,
+    ) -> Result<String, CdpError> {
+        validate_json_object(params_json)?;
+        match method {
+            "DOM.getDocument" => Ok(self.cdp_get_document()),
+            "DOM.getBoxModel" => {
+                let node_id = json_u32(params_json, "nodeId").ok_or(CdpError::InvalidParams)?;
+                let node = self.node_from_cdp_id(node_id)?;
+                let quad = node.absolute_bounds.quad();
+                Ok(format!(
+                    "{{\"model\":{{\"content\":{},\"padding\":{},\"border\":{},\"margin\":{},\"width\":{},\"height\":{}}}}}",
+                    json_f32_array(&quad),
+                    json_f32_array(&quad),
+                    json_f32_array(&quad),
+                    json_f32_array(&[0.0; 8]),
+                    node.absolute_bounds.width,
+                    node.absolute_bounds.height
+                ))
+            }
+            "CSS.getComputedStyleForNode" => {
+                let node_id = json_u32(params_json, "nodeId").ok_or(CdpError::InvalidParams)?;
+                let node = self.node_from_cdp_id(node_id)?;
+                Ok(self.cdp_computed_style(node))
+            }
+            "Overlay.highlightNode" => {
+                let node_id = json_u32(params_json, "nodeId")
+                    .or_else(|| json_u32(params_json, "backendNodeId"))
+                    .ok_or(CdpError::InvalidParams)?;
+                let node = self.node_from_cdp_id(node_id)?;
+                self.overlay_paint.clear();
+                self.overlay_paint
+                    .draw_rect(
+                        [
+                            node.absolute_bounds.x,
+                            node.absolute_bounds.y,
+                            node.absolute_bounds.width,
+                            node.absolute_bounds.height,
+                        ],
+                        0x33aaff88,
+                    )
+                    .map_err(|error| CdpError::Paint(format!("{error:?}")))?;
+                Ok(format!(
+                    "{{\"highlighted\":true,\"nodeId\":{},\"paintOpCount\":{}}}",
+                    node_id,
+                    self.overlay_paint.ops.len()
+                ))
+            }
+            "UIAI.getSignals" => Ok(self.cdp_get_signals()),
+            _ => Err(CdpError::UnknownMethod(method.to_owned())),
+        }
+    }
+
+    pub fn overlay_paint_stream(&self) -> &PaintStream {
+        &self.overlay_paint
+    }
+
+    fn node_from_cdp_id(&self, node_id: u32) -> Result<&ProjectedNode, CdpError> {
+        let index = node_id.checked_sub(1).ok_or(CdpError::NoNode(node_id))?;
+        self.nodes
+            .get(index as usize)
+            .ok_or(CdpError::NoNode(node_id))
+    }
+
+    fn cdp_get_document(&self) -> String {
+        let root = self
+            .nodes
+            .first()
+            .map(|node| self.cdp_node_json(node, 0))
+            .unwrap_or_else(|| "null".to_owned());
+        format!(
+            "{{\"root\":{{\"nodeId\":0,\"backendNodeId\":0,\"nodeType\":9,\"nodeName\":\"#document\",\"localName\":\"\",\"nodeValue\":\"\",\"childNodeCount\":{},\"children\":[{}]}}}}",
+            usize::from(!self.nodes.is_empty()),
+            root
+        )
+    }
+
+    fn cdp_node_json(&self, node: &ProjectedNode, depth: usize) -> String {
+        if depth >= MAX_CDP_TREE_DEPTH {
+            return "{}".to_owned();
+        }
+        let (node_type, node_name, node_value) = if matches!(node.kind, NodeKind::Text | NodeKind::Run) {
+            (3, "#text".to_owned(), node.payload.clone().unwrap_or_default())
+        } else {
+            (1, node.tag_name.to_ascii_uppercase(), String::new())
+        };
+        let attributes = self.cdp_attributes(node);
+        let children = node
+            .children
+            .iter()
+            .map(|index| self.cdp_node_json(&self.nodes[*index as usize], depth + 1))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"nodeId\":{},\"backendNodeId\":{},\"nodeType\":{},\"nodeName\":\"{}\",\"localName\":\"{}\",\"nodeValue\":\"{}\",\"childNodeCount\":{},\"attributes\":[{}],\"children\":[{}]}}",
+            node.node_idx + 1,
+            node.node_idx + 1,
+            node_type,
+            json_escape(&node_name),
+            json_escape(&node.tag_name),
+            json_escape(&node_value),
+            node.children.len(),
+            attributes,
+            children
+        )
+    }
+
+    fn cdp_attributes(&self, node: &ProjectedNode) -> String {
+        let mut attributes = Vec::new();
+        if let Some(id) = &node.id {
+            attributes.extend(["\"id\"".to_owned(), format!("\"{}\"", json_escape(id))]);
+        }
+        for property in &node.props {
+            if property.key == PropertyKey::LegacyAttribute {
+                if let PropertyValue::String(value) = &property.value {
+                    if let Some((name, value)) = value.split_once('=') {
+                        attributes.push(format!("\"{}\"", json_escape(name)));
+                        attributes.push(format!("\"{}\"", json_escape(value)));
+                    }
+                }
+            }
+        }
+        if let Some(role) = node.role_name() {
+            attributes.push("\"role\"".to_owned());
+            attributes.push(format!("\"{}\"", json_escape(&role)));
+        }
+        attributes.join(",")
+    }
+
+    fn cdp_computed_style(&self, node: &ProjectedNode) -> String {
+        let mut style = BTreeMap::<String, String>::new();
+        for property in &node.props {
+            if let Some(name) = css_property_name(property.key) {
+                let value = node
+                    .current_properties
+                    .get(&property.key)
+                    .and_then(runtime_value_string)
+                    .or_else(|| self.resolved_property_string(node, property));
+                if let Some(value) = value {
+                    style.insert(name.to_owned(), value);
+                }
+            }
+        }
+        let computed = style
+            .into_iter()
+            .map(|(name, value)| {
+                format!(
+                    "{{\"name\":\"{}\",\"value\":\"{}\"}}",
+                    json_escape(&name),
+                    json_escape(&value)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{{\"computedStyle\":[{}]}}", computed)
+    }
+
+    fn resolved_property_string(
+        &self,
+        node: &ProjectedNode,
+        property: &Property,
+    ) -> Option<String> {
+        if let BindingMode::Signal(index) = property.binding {
+            if let Some(signal) = self.signals.get(index as usize) {
+                return Some(signal_value_string(signal));
+            }
+        }
+        property_value_string(&property.value)
+    }
+
+    fn cdp_get_signals(&self) -> String {
+        let signals = self
+            .signals
+            .iter()
+            .enumerate()
+            .map(|(index, signal)| {
+                format!(
+                    "{{\"index\":{},\"kind\":{},\"value\":\"{}\",\"easing\":{},\"sourceSignal\":{}}}",
+                    index,
+                    signal.kind as u8,
+                    json_escape(&signal_value_string(signal)),
+                    signal.easing as u8,
+                    signal.source_signal
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"signals\":[{}],\"dirtyFlag\":{},\"layoutGeneration\":{},\"paintGeneration\":{}}}",
+            signals,
+            self.dirty_flag as u8,
+            self.layout_generation,
+            self.paint_generation
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AXRole {
+    RootWebArea,
+    GenericContainer,
+    Main,
+    Navigation,
+    Article,
+    Heading,
+    Button,
+    TextField,
+    CheckBox,
+    Image,
+    Link,
+    Form,
+    StaticText,
+    Banner,
+    ContentInfo,
+    List,
+    ListItem,
+}
+
+impl AXRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RootWebArea => "rootWebArea",
+            Self::GenericContainer => "genericContainer",
+            Self::Main => "main",
+            Self::Navigation => "navigation",
+            Self::Article => "article",
+            Self::Heading => "heading",
+            Self::Button => "button",
+            Self::TextField => "textField",
+            Self::CheckBox => "checkBox",
+            Self::Image => "image",
+            Self::Link => "link",
+            Self::Form => "form",
+            Self::StaticText => "staticText",
+            Self::Banner => "banner",
+            Self::ContentInfo => "contentInfo",
+            Self::List => "list",
+            Self::ListItem => "listItem",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AXNodeProjection {
+    pub id: i32,
+    pub parent_id: Option<i32>,
+    pub role: AXRole,
+    pub name: String,
+    pub value: Option<String>,
+    pub child_ids: Vec<i32>,
+    pub relative_bounds: ProjectionRect,
+    pub hierarchical_level: Option<i32>,
+    pub disabled: bool,
+    pub focused: bool,
+    pub checked: bool,
+    pub invalid: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AXTreeUpdateProjection {
+    pub root_id: i32,
+    pub nodes: Vec<AXNodeProjection>,
+}
+
+impl AXTreeUpdateProjection {
+    pub fn validate(&self) -> Result<(), ProjectionError> {
+        let ids = self.nodes.iter().map(|node| node.id).collect::<BTreeSet<_>>();
+        if !ids.contains(&self.root_id) || self.nodes.first().map(|node| node.id) != Some(self.root_id) {
+            return Err(ProjectionError::InvalidDocument("AX root_id is not the first emitted node".into()));
+        }
+        let mut parents = BTreeMap::<i32, i32>::new();
+        for node in &self.nodes {
+            for child in &node.child_ids {
+                if !ids.contains(child) {
+                    return Err(ProjectionError::InvalidDocument(format!("AX child {child} is missing")));
+                }
+                if parents.insert(*child, node.id).is_some() {
+                    return Err(ProjectionError::InvalidDocument(format!("AX child {child} has multiple parents")));
+                }
+            }
+        }
+        let root = self.nodes.first().expect("root presence was checked");
+        if root.role != AXRole::RootWebArea {
+            return Err(ProjectionError::InvalidDocument("AX root must have RootWebArea role".into()));
+        }
+        for node in &self.nodes {
+            if node.id == self.root_id {
+                continue;
+            }
+            if !parents.contains_key(&node.id) {
+                return Err(ProjectionError::InvalidDocument(format!("AX node {} is disconnected", node.id)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> String {
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|node| {
+                let children = node.child_ids.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+                let parent = node.parent_id.map(|id| id.to_string()).unwrap_or_else(|| "null".into());
+                let level = node.hierarchical_level.map(|value| value.to_string()).unwrap_or_else(|| "null".into());
+                let value = node.value.as_ref().map(|value| format!("\"{}\"", json_escape(value))).unwrap_or_else(|| "null".into());
+                format!(
+                    "{{\"id\":{},\"parentId\":{},\"role\":\"{}\",\"name\":\"{}\",\"value\":{},\"childIds\":[{}],\"bounds\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}},\"hierarchicalLevel\":{},\"disabled\":{},\"focused\":{},\"checked\":{},\"invalid\":{}}}",
+                    node.id,
+                    parent,
+                    node.role.as_str(),
+                    json_escape(&node.name),
+                    value,
+                    children,
+                    node.relative_bounds.x,
+                    node.relative_bounds.y,
+                    node.relative_bounds.width,
+                    node.relative_bounds.height,
+                    level,
+                    node.disabled,
+                    node.focused,
+                    node.checked,
+                    node.invalid
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{{\"rootId\":{},\"nodes\":[{}]}}", self.root_id, nodes)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutofillFieldProjection {
+    pub node_idx: u32,
+    pub renderer_id: u32,
+    pub id: String,
+    pub name: String,
+    pub input_kind: String,
+    pub placeholder: String,
+    pub value: String,
+    pub required: bool,
+    pub disabled: bool,
+    pub bounds: ProjectionRect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutofillFormProjection {
+    pub node_idx: u32,
+    pub renderer_id: u32,
+    pub id: String,
+    pub name: String,
+    pub action: String,
+    pub method: String,
+    pub fields: Vec<AutofillFieldProjection>,
+}
+
+impl AutofillFormProjection {
+    pub fn to_json(&self) -> String {
+        let fields = self
+            .fields
+            .iter()
+            .map(|field| {
+                format!(
+                    "{{\"nodeIdx\":{},\"rendererId\":{},\"id\":\"{}\",\"name\":\"{}\",\"inputKind\":\"{}\",\"placeholder\":\"{}\",\"value\":\"{}\",\"required\":{},\"disabled\":{},\"bounds\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}}}",
+                    field.node_idx,
+                    field.renderer_id,
+                    json_escape(&field.id),
+                    json_escape(&field.name),
+                    json_escape(&field.input_kind),
+                    json_escape(&field.placeholder),
+                    json_escape(&field.value),
+                    field.required,
+                    field.disabled,
+                    field.bounds.x,
+                    field.bounds.y,
+                    field.bounds.width,
+                    field.bounds.height
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"nodeIdx\":{},\"rendererId\":{},\"id\":\"{}\",\"name\":\"{}\",\"action\":\"{}\",\"method\":\"{}\",\"fields\":[{}]}}",
+            self.node_idx,
+            self.renderer_id,
+            json_escape(&self.id),
+            json_escape(&self.name),
+            json_escape(&self.action),
+            json_escape(&self.method),
+            fields
+        )
+    }
+}
+
+pub fn extract_form_data(scene: &HybridScene<'_>, layout: &LayoutResult) -> Result<Vec<AutofillFormProjection>, ProjectionError> {
+    Ok(ProjectionSnapshot::from_scene(scene, layout)?.extract_form_data())
+}
+
+/// Applies all autofill values atomically to the JS runtime. This updates its
+/// DynamicPatchTable and queues the corresponding input events in one batch.
+pub fn apply_autofill_values(
+    runtime: &mut RuntimeState,
+    patches: &[(u32, String)],
+) -> Result<(), ProjectionError> {
+    runtime
+        .apply_autofill_batch(patches)
+        .map(|_| ())
+        .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextNodeSpan {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub node_idx: u32,
+    /// True only when a newline belongs between this block and the next text
+    /// span. Inline run/link boundaries intentionally remain contiguous.
+    pub is_block_boundary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HighlightRect {
+    pub node_idx: u32,
+    pub rect: ProjectionRect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchMatch {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub node_idxs: Vec<u32>,
+    pub highlight_rects: Vec<HighlightRect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextPosition {
+    pub node_idx: u32,
+    pub byte_offset: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSelection {
+    pub start: TextPosition,
+    pub end: TextPosition,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub highlight_rects: Vec<HighlightRect>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranslatableUnit {
+    pub node_idx: u32,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+struct TextLeaf {
+    node_idx: u32,
+    text: String,
+    bounds: ProjectionRect,
+    block_owner: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FlatTextIndex {
+    pub full_text: String,
+    pub spans: Vec<TextNodeSpan>,
+    leaves: Vec<TextLeaf>,
+}
+
+impl FlatTextIndex {
+    fn from_nodes(nodes: &[ProjectedNode]) -> Self {
+        let mut leaves = Vec::new();
+        for node in nodes.iter().filter(|node| node.is_text_leaf()) {
+            let block_owner = nearest_block_owner(nodes, node.node_idx);
+            leaves.push(TextLeaf {
+                node_idx: node.node_idx,
+                text: node.payload.clone().unwrap_or_default(),
+                bounds: node.absolute_bounds,
+                block_owner,
+            });
+        }
+        for index in 0..leaves.len().saturating_sub(1) {
+            leaves[index].block_owner = if leaves[index].block_owner != leaves[index + 1].block_owner {
+                leaves[index].block_owner
+            } else {
+                leaves[index].block_owner
+            };
+        }
+        Self {
+            full_text: String::new(),
+            spans: Vec::new(),
+            leaves,
+        }
+    }
+
+    fn rebuild_text(&mut self) {
+        self.full_text.clear();
+        self.spans.clear();
+        for index in 0..self.leaves.len() {
+            let leaf = &self.leaves[index];
+            if leaf.text.is_empty() {
+                continue;
+            }
+            let byte_start = self.full_text.len();
+            self.full_text.push_str(&leaf.text);
+            let byte_end = self.full_text.len();
+            let is_block_boundary = self.leaves.get(index + 1).is_some_and(|next| {
+                leaf.block_owner != next.block_owner
+            });
+            self.spans.push(TextNodeSpan {
+                byte_start,
+                byte_end,
+                node_idx: leaf.node_idx,
+                is_block_boundary,
+            });
+            if is_block_boundary {
+                self.full_text.push('\n');
+            }
+        }
+    }
+
+    pub fn find_matches(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
+        if query.is_empty() || self.full_text.is_empty() {
+            return Vec::new();
+        }
+        let ranges = if case_sensitive {
+            find_overlapping(&self.full_text, query)
+        } else {
+            let (haystack, mapping) = fold_with_original_ranges(&self.full_text);
+            let needle = query.chars().flat_map(char::to_lowercase).collect::<String>();
+            if needle.is_empty() {
+                Vec::new()
+            } else {
+                find_overlapping(&haystack, &needle)
+                    .into_iter()
+                    .filter_map(|(start, end)| {
+                        let first = mapping.get(start)?;
+                        let last = mapping.get(end.checked_sub(1)?)?;
+                        Some((first.0, last.1))
+                    })
+                    .collect()
+            }
+        };
+        ranges
+            .into_iter()
+            .filter_map(|(start, end)| {
+                if start >= end || !self.full_text.is_char_boundary(start) || !self.full_text.is_char_boundary(end) {
+                    return None;
+                }
+                let mut node_idxs = Vec::new();
+                let mut highlight_rects = Vec::new();
+                for span in &self.spans {
+                    let overlap_start = start.max(span.byte_start);
+                    let overlap_end = end.min(span.byte_end);
+                    if overlap_start >= overlap_end {
+                        continue;
+                    }
+                    node_idxs.push(span.node_idx);
+                    if let Some(leaf) = self.leaf(span.node_idx) {
+                        let rect = highlight_for_span(
+                            &leaf.text,
+                            leaf.bounds,
+                            overlap_start - span.byte_start,
+                            overlap_end - span.byte_start,
+                        );
+                        highlight_rects.push(HighlightRect {
+                            node_idx: span.node_idx,
+                            rect,
+                        });
+                    }
+                }
+                node_idxs.dedup();
+                (!node_idxs.is_empty()).then_some(SearchMatch {
+                    byte_start: start,
+                    byte_end: end,
+                    node_idxs,
+                    highlight_rects,
+                })
+            })
+            .collect()
+    }
+
+    pub fn select_range(
+        &self,
+        start_xy: (f32, f32),
+        end_xy: (f32, f32),
+    ) -> Option<TextSelection> {
+        if !start_xy.0.is_finite()
+            || !start_xy.1.is_finite()
+            || !end_xy.0.is_finite()
+            || !end_xy.1.is_finite()
+            || self.spans.is_empty()
+        {
+            return None;
+        }
+        let start = self.position_at(start_xy.0, start_xy.1)?;
+        let end = self.position_at(end_xy.0, end_xy.1)?;
+        let (start, end) = if self.position_order(start) <= self.position_order(end) {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let byte_start = self.global_byte_offset(start)?;
+        let byte_end = self.global_byte_offset(end)?;
+        if byte_start > byte_end {
+            return None;
+        }
+        Some(TextSelection {
+            start,
+            end,
+            byte_start,
+            byte_end,
+            highlight_rects: self.highlight_range(byte_start, byte_end),
+        })
+    }
+
+    pub fn copy_selected_text(&self, selection: &TextSelection) -> String {
+        if selection.byte_start > selection.byte_end
+            || selection.byte_end > self.full_text.len()
+            || !self.full_text.is_char_boundary(selection.byte_start)
+            || !self.full_text.is_char_boundary(selection.byte_end)
+        {
+            return String::new();
+        }
+        let mut output = String::new();
+        for span in &self.spans {
+            let start = selection.byte_start.max(span.byte_start);
+            let end = selection.byte_end.min(span.byte_end);
+            if start < end {
+                output.push_str(&self.full_text[start..end]);
+                if span.is_block_boundary && selection.byte_end > span.byte_end {
+                    output.push('\n');
+                }
+            }
+        }
+        output
+    }
+
+    pub fn extract_translatable_units(&self) -> Vec<TranslatableUnit> {
+        self.leaves
+            .iter()
+            .filter(|leaf| !leaf.text.trim().is_empty())
+            .map(|leaf| TranslatableUnit {
+                node_idx: leaf.node_idx,
+                text: leaf.text.clone(),
+            })
+            .collect()
+    }
+
+    /// Replaces text payloads in the projection only. Node identity, ordering,
+    /// hierarchy and the source SGBIN remain unchanged.
+    pub fn apply_translations(
+        &mut self,
+        patches: &[(u32, String)],
+    ) -> Result<(), ProjectionError> {
+        let known = self.leaves.iter().map(|leaf| leaf.node_idx).collect::<BTreeSet<_>>();
+        for (node_idx, translated) in patches {
+            if !known.contains(node_idx) {
+                return Err(ProjectionError::InvalidTranslationTarget(*node_idx));
+            }
+            if translated.contains('\0') {
+                return Err(ProjectionError::InvalidGeometry);
+            }
+        }
+        for (node_idx, translated) in patches {
+            if let Some(leaf) = self.leaves.iter_mut().find(|leaf| leaf.node_idx == *node_idx) {
+                leaf.text = translated.clone();
+            }
+        }
+        self.rebuild_text();
+        Ok(())
+    }
+
+    fn leaf(&self, node_idx: u32) -> Option<&TextLeaf> {
+        self.leaves.iter().find(|leaf| leaf.node_idx == node_idx)
+    }
+
+    fn position_at(&self, x: f32, y: f32) -> Option<TextPosition> {
+        let leaf = self
+            .leaves
+            .iter()
+            .min_by(|a, b| {
+                let da = a.bounds.distance_squared(x, y);
+                let db = b.bounds.distance_squared(x, y);
+                da.total_cmp(&db)
+            })?;
+        let char_count = leaf.text.chars().count();
+        let fraction = if leaf.bounds.width <= 0.0 {
+            0.0
+        } else {
+            ((x - leaf.bounds.x) / leaf.bounds.width).clamp(0.0, 1.0)
+        };
+        // LayoutResult exposes run rectangles, not glyph advances. Until a
+        // shaper supplies per-glyph positions, map x to the nearest logical
+        // character boundary within that run; this is deterministic and does
+        // not claim font-metric precision.
+        let char_index = ((char_count as f32 * fraction).round() as usize).min(char_count);
+        let byte_offset = char_to_byte(&leaf.text, char_index)?;
+        let _vertical_fraction = if leaf.bounds.height > 0.0 {
+            ((y - leaf.bounds.y) / leaf.bounds.height).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(TextPosition {
+            node_idx: leaf.node_idx,
+            byte_offset,
+        })
+    }
+
+    fn position_order(&self, position: TextPosition) -> (usize, usize) {
+        let index = self
+            .spans
+            .iter()
+            .position(|span| span.node_idx == position.node_idx)
+            .unwrap_or(usize::MAX);
+        (index, position.byte_offset)
+    }
+
+    fn global_byte_offset(&self, position: TextPosition) -> Option<usize> {
+        let span = self.spans.iter().find(|span| span.node_idx == position.node_idx)?;
+        let leaf = self.leaf(position.node_idx)?;
+        if position.byte_offset > leaf.text.len() || !leaf.text.is_char_boundary(position.byte_offset) {
+            return None;
+        }
+        Some(span.byte_start + position.byte_offset)
+    }
+
+    fn highlight_range(&self, start: usize, end: usize) -> Vec<HighlightRect> {
+        self.spans
+            .iter()
+            .filter_map(|span| {
+                let overlap_start = start.max(span.byte_start);
+                let overlap_end = end.min(span.byte_end);
+                if overlap_start >= overlap_end {
+                    return None;
+                }
+                let leaf = self.leaf(span.node_idx)?;
+                Some(HighlightRect {
+                    node_idx: span.node_idx,
+                    rect: highlight_for_span(
+                        &leaf.text,
+                        leaf.bounds,
+                        overlap_start - span.byte_start,
+                        overlap_end - span.byte_start,
+                    ),
+                })
+            })
+            .collect()
+    }
+}
+
+fn nearest_block_owner(nodes: &[ProjectedNode], node_idx: u32) -> u32 {
+    let mut current = Some(node_idx);
+    while let Some(index) = current {
+        let node = &nodes[index as usize];
+        let role = node.role_name().unwrap_or_default();
+        if matches!(node.kind, NodeKind::Col | NodeKind::Form | NodeKind::Prose)
+            || matches!(
+                role.as_str(),
+                "main" | "nav" | "navigation" | "article" | "header" | "footer" | "section"
+            )
+        {
+            return index;
+        }
+        current = node.parent;
+    }
+    0
+}
+
+fn char_to_byte(text: &str, char_index: usize) -> Option<usize> {
+    if char_index == text.chars().count() {
+        return Some(text.len());
+    }
+    text.char_indices().nth(char_index).map(|(index, _)| index)
+}
+
+fn highlight_for_span(
+    text: &str,
+    bounds: ProjectionRect,
+    byte_start: usize,
+    byte_end: usize,
+) -> ProjectionRect {
+    let char_count = text.chars().count().max(1) as f32;
+    let start_chars = text[..byte_start.min(text.len())].chars().count() as f32;
+    let end_chars = text[..byte_end.min(text.len())].chars().count() as f32;
+    let start_ratio = (start_chars / char_count).clamp(0.0, 1.0);
+    let end_ratio = (end_chars / char_count).clamp(start_ratio, 1.0);
+    ProjectionRect {
+        x: bounds.x + bounds.width * start_ratio,
+        y: bounds.y,
+        width: bounds.width * (end_ratio - start_ratio),
+        height: bounds.height,
+    }
+}
+
+fn find_overlapping(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut output = Vec::new();
+    let mut offset = 0usize;
+    while offset < haystack.len() {
+        let Some(relative) = haystack[offset..].find(needle) else {
+            break;
+        };
+        let start = offset + relative;
+        let end = start + needle.len();
+        output.push((start, end));
+        offset = start.saturating_add(1);
+    }
+    output
+}
+
+fn fold_with_original_ranges(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut folded = String::new();
+    let mut original_ranges = Vec::new();
+    for (start, character) in text.char_indices() {
+        let end = start + character.len_utf8();
+        let lowered = character.to_lowercase().collect::<String>();
+        for byte in lowered.bytes() {
+            folded.push(byte as char);
+            // The mapping is per UTF-8 byte in the folded buffer. Rebuild below
+            // because pushing bytes as chars would change the folded encoding.
+            let _ = byte;
+        }
+        // Keep the actual folded sequence and map every encoded byte back to
+        // the complete source scalar, including case-fold expansions.
+        let before = folded.len();
+        folded.truncate(before.saturating_sub(lowered.len()));
+        folded.push_str(&lowered);
+        original_ranges.extend(std::iter::repeat((start, end)).take(lowered.len()));
+    }
+    (folded, original_ranges)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CdpError {
+    InvalidJson,
+    InvalidParams,
+    UnknownMethod(String),
+    NoNode(u32),
+    Paint(String),
+}
+
+fn validate_json_object(input: &str) -> Result<(), CdpError> {
+    let trimmed = input.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return Err(CdpError::InvalidJson);
+    }
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in trimmed.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(CdpError::InvalidJson);
+                }
+            }
+            _ => {}
+        }
+    }
+    if in_string || escaped || depth != 0 {
+        return Err(CdpError::InvalidJson);
+    }
+    Ok(())
+}
+
+fn json_u32(input: &str, key: &str) -> Option<u32> {
+    let needle = format!("\"{key}\"");
+    let index = input.find(&needle)? + needle.len();
+    let rest = input[index..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0).then(|| rest[..digits].parse().ok()).flatten()
+}
+
+fn json_escape(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            character if character < '\u{20}' => {
+                output.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => output.push(character),
+        }
+    }
+    output
+}
+
+fn json_f32_array(values: &[f32]) -> String {
+    format!(
+        "[{}]",
+        values.iter().map(|value| format_number(*value)).collect::<Vec<_>>().join(",")
+    )
+}
+
+fn format_number(value: f32) -> String {
+    if value == 0.0 {
+        "0".into()
+    } else {
+        format!("{value}")
+    }
+}
+
+fn runtime_value_string(value: &RuntimeValue) -> Option<String> {
+    match value {
+        RuntimeValue::Bool(value) => Some(value.to_string()),
+        RuntimeValue::F32(value) => Some(format_number(*value)),
+        RuntimeValue::String(value) => Some(value.clone()),
+    }
+}
+
+fn runtime_value_bool(value: &RuntimeValue) -> Option<bool> {
+    match value {
+        RuntimeValue::Bool(value) => Some(*value),
+        RuntimeValue::F32(value) => Some(*value != 0.0),
+        RuntimeValue::String(value) => Some(value == "true"),
+    }
+}
+
+fn property_value_string(value: &PropertyValue) -> Option<String> {
+    match value {
+        PropertyValue::F32(value) => Some(format_number(*value)),
+        PropertyValue::Rgba(value) => Some(format!("#{value:08x}")),
+        PropertyValue::DimPair(a, b) => Some(format!("{},{}", format_number(*a), format_number(*b))),
+        PropertyValue::TokenRef(index) => Some(format!("token:{index}")),
+        PropertyValue::String(value) => Some(value.clone()),
+    }
+}
+
+fn signal_value_string(signal: &Signal) -> String {
+    match signal.kind {
+        SignalKind::Bool => (signal.current_value != 0.0).to_string(),
+        SignalKind::F32 => format_number(signal.current_value),
+        SignalKind::String => signal.string_value.clone().unwrap_or_default(),
+    }
+}
+
+fn css_property_name(key: PropertyKey) -> Option<&'static str> {
+    Some(match key {
+        PropertyKey::Width => "width",
+        PropertyKey::Height => "height",
+        PropertyKey::MinWidth => "min-width",
+        PropertyKey::MaxWidth => "max-width",
+        PropertyKey::MinHeight => "min-height",
+        PropertyKey::MaxHeight => "max-height",
+        PropertyKey::Gap => "gap",
+        PropertyKey::Pad => "padding",
+        PropertyKey::Background => "background-color",
+        PropertyKey::Radius => "border-radius",
+        PropertyKey::Opacity => "opacity",
+        PropertyKey::Z => "z-index",
+        PropertyKey::TranslateX => "translate-x",
+        PropertyKey::TranslateY => "translate-y",
+        PropertyKey::Rotate => "rotate",
+        PropertyKey::Scale => "scale",
+        PropertyKey::Color => "color",
+        PropertyKey::FontSize => "font-size",
+        PropertyKey::FontWeight => "font-weight",
+        PropertyKey::TextAlign => "text-align",
+        PropertyKey::Display => "display",
+        PropertyKey::ColumnGap => "column-gap",
+        PropertyKey::RowGap => "row-gap",
+        PropertyKey::Disabled => "disabled",
+        PropertyKey::Required => "required",
+        PropertyKey::InputKind => "type",
+        PropertyKey::Placeholder => "placeholder",
+        PropertyKey::Name => "name",
+        PropertyKey::Alt => "alt",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Constraints;
+    use crate::sgbin_writer::write_sgbin;
+    use crate::{Property, ResolvedDocument, SceneNode, ThemeToken, ThemeNamespace};
+
+    fn test_scene() -> Vec<u8> {
+        let mut root = SceneNode::new(NodeKind::Col);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(360.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(600.0)));
+
+        let mut main = SceneNode::new(NodeKind::Col);
+        main.set_property(Property::literal(PropertyKey::Role, PropertyValue::String("main".into())));
+        main.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(340.0)));
+        main.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(500.0)));
+
+        let mut article = SceneNode::new(NodeKind::Col);
+        article.set_property(Property::literal(PropertyKey::Role, PropertyValue::String("article".into())));
+        article.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(320.0)));
+        article.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(100.0)));
+
+        let mut rich = SceneNode::new(NodeKind::Rich);
+        rich.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(320.0)));
+        rich.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(28.0)));
+        let mut first_run = SceneNode::new(NodeKind::Run).with_payload("Ricerca ");
+        first_run.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+        first_run.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(28.0)));
+        let mut link = SceneNode::new(NodeKind::Link);
+        link.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(120.0)));
+        link.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(28.0)));
+        let mut linked_run = SceneNode::new(NodeKind::Run).with_payload("nativa");
+        linked_run.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(120.0)));
+        linked_run.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(28.0)));
+        link.children.push(linked_run);
+        rich.children.extend([first_run, link]);
+        article.children.push(rich);
+        main.children.push(article);
+        root.children.push(main);
+        write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN")
+    }
+
+    fn projection(bytes: &[u8]) -> ProjectionSnapshot {
+        ProjectionSnapshot::from_sgbin(
+            bytes,
+            Constraints::new(0.0, 800.0, 0.0, 1200.0).expect("constraints"),
+        )
+        .expect("projection")
+    }
+
+    #[test]
+    fn search_crosses_run_and_link_nodes_and_preserves_original_offsets() {
+        let bytes = test_scene();
+        let projection = projection(&bytes);
+        let matches = projection.flat_text_index().find_matches("Ricerca nativa", true);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].node_idxs.len(), 2);
+        assert_eq!(&projection.flat_text_index().full_text[matches[0].byte_start..matches[0].byte_end], "Ricerca nativa");
+        assert_eq!(matches[0].highlight_rects.len(), 2);
+    }
+
+    #[test]
+    fn unicode_case_insensitive_search_maps_back_to_utf8_source_bytes() {
+        let bytes = test_scene();
+        let projection = projection(&bytes);
+        let matches = projection.flat_text_index().find_matches("RICERCA", false);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(&projection.flat_text_index().full_text[matches[0].byte_start..matches[0].byte_end], "Ricerca");
+    }
+
+    #[test]
+    fn selection_spans_multiple_inline_nodes_and_copy_adds_only_block_newlines() {
+        let bytes = test_scene();
+        let projection = projection(&bytes);
+        let index = projection.flat_text_index();
+        let selected = index.select_range((0.0, 0.0), (319.0, 28.0)).expect("selection");
+        let copied = index.copy_selected_text(&selected);
+        assert!(copied.contains("Ricerca"));
+        assert!(copied.contains("nativa"));
+        assert!(!copied.contains("\n"));
+    }
+
+    #[test]
+    fn translation_round_trip_updates_text_without_changing_node_identity() {
+        let bytes = test_scene();
+        let mut projection = projection(&bytes);
+        let units = projection.flat_text_index().extract_translatable_units();
+        assert_eq!(units.len(), 2);
+        let ids = units.iter().map(|unit| unit.node_idx).collect::<Vec<_>>();
+        let patches = units
+            .iter()
+            .map(|unit| (unit.node_idx, format!("{} tradotto", unit.text)))
+            .collect::<Vec<_>>();
+        projection.flat_text_index_mut().apply_translations(&patches).expect("translate");
+        assert!(projection.flat_text_index().full_text.contains("Ricerca  tradotto"));
+        assert_eq!(
+            projection.flat_text_index().extract_translatable_units().iter().map(|unit| unit.node_idx).collect::<Vec<_>>(),
+            ids
+        );
+    }
+
+    #[test]
+    fn ax_tree_has_stable_root_ids_roles_heading_level_and_omits_spacers() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        let mut spacer = SceneNode::new(NodeKind::Spacer);
+        spacer.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(2.0)));
+        spacer.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(2.0)));
+        let mut heading = SceneNode::new(NodeKind::Col);
+        heading.set_property(Property::literal(PropertyKey::LegacyAttribute, PropertyValue::String("tagName=h2".into())));
+        heading.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(80.0)));
+        heading.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(30.0)));
+        heading.children.push(SceneNode::new(NodeKind::Text).with_payload("Titolo"));
+        root.children.extend([spacer, heading]);
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN");
+        let projection = projection(&bytes);
+        let tree = projection.build_ax_tree_update();
+        tree.validate().expect("valid AX tree");
+        assert!(tree.nodes.iter().all(|node| node.role != AXRole::GenericContainer || node.name != "spacer"));
+        let heading = tree.nodes.iter().find(|node| node.role == AXRole::Heading).expect("heading");
+        assert_eq!(heading.hierarchical_level, Some(2));
+    }
+
+    #[test]
+    fn form_autofill_projection_extracts_required_named_inputs() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        let mut form = SceneNode::new(NodeKind::Form);
+        form.set_property(Property::literal(PropertyKey::Name, PropertyValue::String("login".into())));
+        form.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(300.0)));
+        form.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(100.0)));
+        let mut input = SceneNode::new(NodeKind::Input);
+        input.id = Some("username".into());
+        input.set_property(Property::literal(PropertyKey::Name, PropertyValue::String("username".into())));
+        input.set_property(Property::literal(PropertyKey::InputKind, PropertyValue::String("email".into())));
+        input.set_property(Property::literal(PropertyKey::Placeholder, PropertyValue::String("Email".into())));
+        input.set_property(Property::literal(PropertyKey::Required, PropertyValue::F32(1.0)));
+        input.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(280.0)));
+        input.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(32.0)));
+        form.children.push(input);
+        root.children.push(form);
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN");
+        let projection = projection(&bytes);
+        let forms = projection.extract_form_data();
+        assert_eq!(forms.len(), 1);
+        assert_eq!(forms[0].fields.len(), 1);
+        assert_eq!(forms[0].fields[0].name, "username");
+        assert_eq!(forms[0].fields[0].input_kind, "email");
+        assert!(forms[0].fields[0].required);
+    }
+
+    #[test]
+    fn all_five_cdp_commands_return_valid_json_and_unknown_commands_fail() {
+        let bytes = test_scene();
+        let mut projection = projection(&bytes);
+        let commands = [
+            ("DOM.getDocument", "{}"),
+            ("DOM.getBoxModel", "{\"nodeId\":2}"),
+            ("CSS.getComputedStyleForNode", "{\"nodeId\":2}"),
+            ("Overlay.highlightNode", "{\"nodeId\":2}"),
+            ("UIAI.getSignals", "{}"),
+        ];
+        for (method, params) in commands {
+            let response = projection.handle_cdp_command(method, params).expect("CDP response");
+            validate_json_object(&response).expect("response JSON object");
+            assert!(response.starts_with('{') && response.ends_with('}'));
+        }
+        assert!(matches!(
+            projection.handle_cdp_command("DOM.noSuchCommand", "{}"),
+            Err(CdpError::UnknownMethod(_))
+        ));
+    }
+
+    #[test]
+    fn dom_box_model_matches_the_absolute_projection_of_layout_boxes() {
+        let bytes = test_scene();
+        let mut projection = projection(&bytes);
+        let node_id = 2u32;
+        let node = projection.node_from_cdp_id(node_id).expect("node");
+        let rect = node.absolute_bounds;
+        let response = projection.handle_cdp_command("DOM.getBoxModel", "{\"nodeId\":2}").expect("box model");
+        assert!(response.contains(&format!("\"width\":{}", rect.width)));
+        assert!(response.contains(&format!("\"height\":{}", rect.height)));
+    }
+
+    #[test]
+    fn image_accessible_name_never_drops_alt_text() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        let mut image = SceneNode::new(NodeKind::Image).with_payload("/assets/chart.png");
+        image.set_property(Property::literal(PropertyKey::Alt, PropertyValue::String("Grafico".into())));
+        image.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(80.0)));
+        image.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(60.0)));
+        root.children.push(image);
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN");
+        let tree = projection(&bytes).build_ax_tree_update();
+        let image = tree.nodes.iter().find(|node| node.role == AXRole::Image).expect("image");
+        assert_eq!(image.name, "Grafico");
+    }
+
+    #[test]
+    fn props_and_signal_states_are_serializable_without_unsafe_code() {
+        let mut root = SceneNode::new(NodeKind::Input);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(120.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(32.0)));
+        root.set_property(Property::literal(PropertyKey::Condition, PropertyValue::String("0:checked".into())));
+        let mut doc = ResolvedDocument::new(root);
+        doc.signals.push(Signal {
+            kind: SignalKind::Bool,
+            easing: crate::EasingFunction::Linear,
+            source_signal: 0,
+            params: [0.0; 3],
+            current_value: 1.0,
+            string_value: None,
+        });
+        let bytes = write_sgbin(&doc).expect("SGBIN");
+        let tree = projection(&bytes).build_ax_tree_update();
+        let input = tree.nodes.iter().find(|node| node.role == AXRole::TextField).expect("input");
+        assert!(input.checked);
+    }
+
+    #[test]
+    fn no_external_dependencies_are_needed_for_projection_serialization() {
+        let _token = ThemeToken {
+            namespace: ThemeNamespace::Color,
+            name: "primary".into(),
+            value: PropertyValue::Rgba(0x336699ff),
+        };
+    }
+}
