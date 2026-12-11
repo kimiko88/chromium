@@ -730,18 +730,19 @@ impl RuntimeState {
     pub fn recompute_layout(&mut self) -> Result<(), RuntimeError> {
         let view = SceneGraphView::parse_zero_copy(&self.base_sgbin)?;
         let mut property_overrides = self.dynamic_patches.layout_overrides();
-        // textContent replaces the effective child subtree without changing
-        // the immutable base arena: descendants become hidden overlay nodes.
+        // The scene is stored in preorder. Compute each node's exclusive
+        // subtree end once, then hide descendants in O(number of affected nodes).
+        let subtree_ends = preorder_subtree_ends(&self.nodes);
         for (parent_idx, patch) in self.dynamic_patches.iter() {
             if patch.text.is_none() { continue; }
-            for child_idx in 0..self.nodes.len() {
-                if is_descendant_of(&self.nodes, child_idx, parent_idx) {
-                    property_overrides.push((
-                        child_idx,
-                        PropertyKey::Display,
-                        PropertyValue::String("none".into()),
-                    ));
-                }
+            let end = subtree_ends.get(parent_idx).copied()
+                .ok_or(RuntimeError::InvalidNode(parent_idx))?;
+            for child_idx in parent_idx + 1..end {
+                property_overrides.push((
+                    child_idx,
+                    PropertyKey::Display,
+                    PropertyValue::String("none".into()),
+                ));
             }
         }
         let signal_overrides: Vec<(u32, f32)> = self.signals.iter().enumerate()
@@ -945,13 +946,24 @@ fn count_nodes(document: &ResolvedDocument) -> usize {
     count
 }
 
-fn is_descendant_of(nodes: &[NodeRuntimeInfo], node_idx: usize, ancestor_idx: usize) -> bool {
-    let mut parent = nodes.get(node_idx).and_then(|node| node.parent);
-    while let Some(index) = parent {
-        if index == ancestor_idx { return true; }
-        parent = nodes.get(index).and_then(|node| node.parent);
+fn preorder_subtree_ends(nodes: &[NodeRuntimeInfo]) -> Vec<usize> {
+    let mut ends = vec![nodes.len(); nodes.len()];
+    let mut ancestors: Vec<usize> = Vec::new();
+    for index in 0..nodes.len() {
+        while let Some(&ancestor) = ancestors.last() {
+            if nodes[index].depth <= nodes[ancestor].depth {
+                ends[ancestor] = index;
+                ancestors.pop();
+            } else {
+                break;
+            }
+        }
+        ancestors.push(index);
     }
-    false
+    while let Some(ancestor) = ancestors.pop() {
+        ends[ancestor] = nodes.len();
+    }
+    ends
 }
 
 fn property_to_runtime_value(
