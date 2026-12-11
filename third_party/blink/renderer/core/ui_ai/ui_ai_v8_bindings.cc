@@ -15,6 +15,8 @@
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/core/page/page_animator.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "v8/include/v8-json.h"
@@ -202,6 +204,11 @@ void UiAiV8Bindings::ScheduleFrameCommit() {
   frame_view_->EnqueueStartOfLifecycleTask(
       base::BindOnce(&UiAiV8Bindings::RunScheduledCommit,
                      weak_factory_.GetWeakPtr()));
+  // EnqueueStartOfLifecycleTask does not itself request a BeginMainFrame.
+  // Ask the owning page for one so the task is guaranteed to run.
+  if (Page* page = frame_view_->GetPage()) {
+    page->Animator().ScheduleVisualUpdate(&frame_view_->GetFrame());
+  }
 }
 
 void UiAiV8Bindings::RunScheduledCommit() {
