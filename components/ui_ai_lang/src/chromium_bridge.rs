@@ -379,7 +379,10 @@ pub struct HydratedSnapshotCache {
 }
 
 impl HydratedSnapshotCache {
-    pub fn insert(&mut self, snapshot: HydratedSnapshot) {
+    pub fn insert(&mut self, mut snapshot: HydratedSnapshot) {
+        // Normalize on both insertion and lookup, so /app, /app/ and
+        // /app?query=... resolve to the same partitioned cache entry.
+        snapshot.key.pathname = normalize_path_prefix(&snapshot.key.pathname);
         self.snapshots.insert(snapshot.key.clone(), snapshot);
     }
 
@@ -425,8 +428,12 @@ impl HydrationStabilityTracker {
     }
 
     pub fn is_hydrated(&self, now_ms: u64) -> bool {
-        self.idle_observed || self.stable_since_ms
-            .is_some_and(|start| now_ms.saturating_sub(start) >= HYDRATION_STABLE_MS)
+        // Idle is only a completion signal for a scene we have actually
+        // observed. A requestIdleCallback before first scene creation must not
+        // create an empty/partial App Shell snapshot.
+        self.fingerprint.is_some() &&
+            (self.idle_observed || self.stable_since_ms
+                .is_some_and(|start| now_ms.saturating_sub(start) >= HYDRATION_STABLE_MS))
     }
 
     pub fn fingerprint(&self) -> Option<u64> { self.fingerprint }
@@ -575,5 +582,31 @@ mod tests {
         tracker.observe_tree(8, 251);
         tracker.observe_request_idle_callback();
         assert!(tracker.is_hydrated(252));
+    }
+
+    #[test]
+    fn request_idle_before_first_scene_does_not_mark_hydrated() {
+        let mut tracker = HydrationStabilityTracker::default();
+        tracker.observe_request_idle_callback();
+        assert!(!tracker.is_hydrated(100));
+        assert!(!tracker.observe_tree(1, 101));
+        assert!(tracker.is_hydrated(101));
+    }
+
+    #[test]
+    fn hydrated_snapshot_cache_normalizes_path_on_insert_and_lookup() {
+        let mut cache = HydratedSnapshotCache::default();
+        cache.insert(HydratedSnapshot {
+            key: HydratedSnapshotKey {
+                partition_key: "profile-A".into(),
+                pathname: "/app/".into(),
+            },
+            bytes: vec![1, 2, 3],
+            created_at_ms: 10,
+            scene_fingerprint: 99,
+        });
+        assert_eq!(cache.get("profile-A", "/app?theme=dark")
+            .map(|snapshot| snapshot.bytes.as_slice()), Some(&[1, 2, 3][..]));
+        assert!(cache.get("profile-B", "/app").is_none());
     }
 }
