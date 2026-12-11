@@ -224,12 +224,19 @@ fn theme_manifest_entry(
     strings.intern(&descriptor)
 }
 
+fn signal_string_manifest_entry(
+    signal_index: u32,
+    value: &str,
+    strings: &mut StringInterner,
+) -> Result<u32, SgbinWriteError> {
+    let value_index = strings.intern(value)?;
+    let descriptor = format!("\u{1f}UIAI_SIGNAL_STRING_V1|{signal_index}|{value_index}");
+    strings.intern(&descriptor)
+}
+
 /// Compile a validated ResolvedDocument into the canonical SGBIN v1 format.
 pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteError> {
     document.validate()?;
-    if document.signals.iter().any(|signal| signal.kind == crate::SignalKind::String) {
-        return Err(SgbinWriteError::UnsupportedStringSignal);
-    }
 
     let mut strings = StringInterner::default();
     // SGBIN v1 has no standalone ThemeTable. Theme descriptors are reserved
@@ -237,6 +244,19 @@ pub fn write_sgbin(document: &ResolvedDocument) -> Result<Vec<u8>, SgbinWriteErr
     let mut theme_string_indices = Vec::with_capacity(document.theme.len());
     for token in &document.theme {
         theme_string_indices.push(theme_manifest_entry(token, &mut strings)?);
+    }
+    // String values are stored as indexed StringPool extensions. The 32-byte
+    // SignalTable record remains unchanged and carries kind=String, current=0.
+    for (index, signal) in document.signals.iter().enumerate() {
+        if signal.kind == crate::SignalKind::String {
+            let value = signal.string_value.as_deref()
+                .ok_or(SgbinWriteError::UnsupportedStringSignal)?;
+            signal_string_manifest_entry(
+                u32::try_from(index).map_err(|_| SgbinWriteError::TooLarge)?,
+                value,
+                &mut strings,
+            )?;
+        }
     }
     let mut properties: Vec<EncodedProperty> = Vec::new();
     let mut nodes: Vec<FlatNode> = Vec::new();
