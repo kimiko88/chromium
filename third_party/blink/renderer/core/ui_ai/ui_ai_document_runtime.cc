@@ -6,6 +6,7 @@
 
 #include <limits>
 #include <utility>
+#include "base/strings/utf_string_conversions.h"
 
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/uiai_engine/uiai_projection_adapter.h"
@@ -134,6 +135,23 @@ bool UiAiDocumentRuntime::BuildAutofillForms(
   std::optional<std::string> json = bindings_->BuildAutofillFormsJson();
   return json &&
          uiai::BuildAutofillFormsFromJson(*json, document_url, forms);
+}
+
+bool UiAiDocumentRuntime::ApplyAutofillValues(
+    base::span<const autofill::FormFieldData::FillData> fill_data) {
+  if (!IsActive())
+    return false;
+  for (const autofill::FormFieldData::FillData& field : fill_data) {
+    const uint64_t renderer_id = field.renderer_id.GetUnsafeValue();
+    if (renderer_id == 0 ||
+        renderer_id - 1 > std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
+    DispatchInputEvent(
+        static_cast<uint32_t>(renderer_id - 1),
+        String::FromUtf8(base::UTF16ToUTF8(field.value)));
+  }
+  return true;
 }
 
 bool UiAiDocumentRuntime::HandleCdpCommand(
