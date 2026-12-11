@@ -335,6 +335,10 @@ bool UiAiV8Bindings::RequiresBlinkFallback() const {
   return deopt_requested_ || ui_ai::runtime_requires_blink_fallback(*runtime_);
 }
 
+uint64_t UiAiV8Bindings::PaintGeneration() const {
+  return ui_ai::runtime_paint_generation(*runtime_);
+}
+
 std::optional<UiAiPaintFrame> UiAiV8Bindings::BuildPaintFrame() const {
   if (RequiresBlinkFallback())
     return std::nullopt;
@@ -358,6 +362,7 @@ std::optional<UiAiPaintFrame> UiAiV8Bindings::BuildPaintFrame() const {
     frame.record_size = runtime_frame.record_size;
     frame.content_width = runtime_frame.content_width;
     frame.content_height = runtime_frame.content_height;
+    frame.generation = runtime_frame.generation;
     return frame;
   } catch (const std::exception&) {
     // A paint export error is a speculative fast-path miss. Blink remains the
