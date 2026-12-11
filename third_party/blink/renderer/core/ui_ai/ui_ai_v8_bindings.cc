@@ -13,6 +13,8 @@
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "v8/include/v8-json.h"
@@ -59,7 +61,7 @@ std::unique_ptr<UiAiV8Bindings> UiAiV8Bindings::CreateNative(
   auto runtime = ui_ai::create_native_runtime(
       ToRustStr(canonical_source), viewport_width, viewport_height);
   return std::unique_ptr<UiAiV8Bindings>(new UiAiV8Bindings(
-      script_state, std::move(runtime), std::move(text_measure),
+      script_state, std::move(runtime), false, std::move(text_measure),
       std::move(frame_invalidation)));
 }
 
@@ -75,17 +77,19 @@ std::unique_ptr<UiAiV8Bindings> UiAiV8Bindings::CreateLegacy(
       rust::Slice<const uint8_t>(blink_snapshot.data(), blink_snapshot.size()),
       viewport_width, viewport_height);
   return std::unique_ptr<UiAiV8Bindings>(new UiAiV8Bindings(
-      script_state, std::move(runtime), std::move(text_measure),
+      script_state, std::move(runtime), true, std::move(text_measure),
       std::move(frame_invalidation)));
 }
 
 UiAiV8Bindings::UiAiV8Bindings(
     ScriptState* script_state,
     rust::Box<ui_ai::UiAiRuntime> runtime,
+    bool is_legacy_page,
     TextMeasureCallback text_measure,
     FrameInvalidationCallback frame_invalidation)
     : script_state_(script_state),
       runtime_(std::move(runtime)),
+      is_legacy_page_(is_legacy_page),
       text_measure_(std::move(text_measure)),
       frame_invalidation_(std::move(frame_invalidation)) {}
 
@@ -105,6 +109,10 @@ bool UiAiV8Bindings::Install(const String& legacy_dom_shim_source) {
   v8::Local<v8::Object> host = v8::Object::New(isolate);
 
   host_object_.Reset(isolate, host);
+  if (!host->Set(context, V8AtomicString(isolate, "isLegacyPage"),
+                 v8::Boolean::New(isolate, is_legacy_page_)).FromMaybe(false)) {
+    return false;
+  }
   const struct {
     const char* name;
     v8::FunctionCallback callback;
@@ -152,7 +160,16 @@ bool UiAiV8Bindings::Install(const String& legacy_dom_shim_source) {
   if (!v8::Script::Compile(context, source).ToLocal(&script))
     return false;
   v8::Local<v8::Value> result;
-  return script->Run(context).ToLocal(&result);
+  if (!script->Run(context).ToLocal(&result))
+    return false;
+
+  if (LocalDOMWindow* window = LocalDOMWindow::From(script_state_)) {
+    if (LocalFrame* frame = window->GetFrame()) {
+      if (LocalFrameView* view = frame->View())
+        AttachToFrameView(*view);
+    }
+  }
+  return true;
 }
 
 void UiAiV8Bindings::AttachToFrameView(LocalFrameView& frame_view) {
@@ -226,7 +243,7 @@ void UiAiV8Bindings::DispatchPointerEvent(float x,
   if (!script_state_)
     return;
   ScriptState::Scope scope(script_state_);
-  ui_ai::runtime_dispatch_pointer(*runtime_, x, y, rust::Str(kind));
+  ui_ai::runtime_dispatch_pointer(*runtime_, x, y, ToRustStr(std::string(kind)));
   commit_scheduled_ = true;
   ScheduleFrameCommit();
 }
@@ -313,11 +330,12 @@ void UiAiV8Bindings::QueueText(uint32_t node_idx, const String& value) {
   if (!size) {
     throw std::runtime_error("Blink could not measure the updated UI-AI text");
   }
-  const std::string utf8(value.Utf8().data());
+  const std::string utf8 = value.Utf8();
   ui_ai::runtime_queue_text(*runtime_, node_idx, ToRustStr(utf8));
   ui_ai::runtime_set_text_metrics(*runtime_, node_idx, size->width(),
                                   size->height());
   commit_scheduled_ = true;
+  ScheduleFrameCommit();
 }
 
 void UiAiV8Bindings::QueueInput(uint32_t node_idx,
@@ -512,7 +530,7 @@ void UiAiV8Bindings::QueueTextCallback(
     auto index = ToUint32(info[0], self->script_state_->GetContext());
     if (!index)
       throw std::runtime_error("invalid UI-AI node index");
-    self->QueueText(*index, String::FromUTF8(self->ToUtf8(info[1])));
+    self->QueueText(*index, String::FromUtf8(self->ToUtf8(info[1])));
   } catch (const std::exception& exception) {
     self->ThrowException(exception.what());
   }
