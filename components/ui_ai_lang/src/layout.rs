@@ -341,7 +341,7 @@ fn layout_value_from_owned<'data>(
 /// Compute a frame against immutable SGBIN plus a borrowed list of dynamic
 /// property overrides and signal values. The base byte buffer is never changed.
 pub(crate) fn compute_layout_with_overrides<'data>(
-    view: &'data SceneGraphView<'data>,
+    view: &SceneGraphView<'data>,
     property_overrides: &'data [(usize, PropertyKey, PropertyValue)],
     signal_overrides: &'data [(u32, f32)],
     constraints: Constraints,
