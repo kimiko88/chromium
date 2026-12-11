@@ -678,10 +678,9 @@ impl ProjectionSnapshot {
 
     fn ax_name(&self, node: &ProjectedNode) -> String {
         if node.kind == NodeKind::Image {
-            return node
-                .string_property(PropertyKey::Alt)
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "Image".to_owned());
+            // An empty alt is meaningful: it marks a decorative image.
+            // Preserve it rather than inventing an accessible name.
+            return node.string_property(PropertyKey::Alt).unwrap_or_default();
         }
         if let Some(name) = node.legacy_attribute("aria-label")
             .filter(|value| !value.trim().is_empty()) {
