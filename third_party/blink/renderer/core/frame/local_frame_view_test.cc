@@ -4,7 +4,12 @@
 
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 
+#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 
 #include "base/functional/callback.h"
@@ -111,6 +116,44 @@ class LocalFrameViewTest : public RenderingTest {
  private:
   Persistent<AnimationMockChromeClient> chrome_client_;
 };
+
+TEST_F(LocalFrameViewTest, UiAiNativeRuntimeAddsPictureLayerAfterBlinkPaint) {
+  SetBodyInnerHTML("");
+  UpdateAllLifecyclePhasesForTest();
+
+  LocalFrameView* view = GetDocument().View();
+  ASSERT_TRUE(view);
+  ASSERT_TRUE(view->RootCcLayer());
+
+  const gfx::Size viewport = view->Size();
+  ASSERT_GT(viewport.width(), 0);
+  ASSERT_GT(viewport.height(), 0);
+
+  ScriptState* script_state = ToScriptStateForMainWorld(&GetFrame());
+  ASSERT_TRUE(script_state);
+  const std::string source =
+      "box(id: \"root\", w: " + std::to_string(viewport.width()) +
+      "px, h: " + std::to_string(viewport.height()) +
+      "px, bg: #336699) {}";
+
+  auto text_measure = base::BindRepeating(
+      [](uint32_t, const String&) -> std::optional<gfx::SizeF> {
+        return gfx::SizeF();
+      });
+  auto frame_invalidation = base::BindRepeating(
+      [](uint8_t, uint64_t, const String&) {});
+
+  ASSERT_TRUE(UiAiDocumentRuntime::InstallNative(
+      script_state, source, String(), viewport.width(), viewport.height(),
+      std::move(text_measure), std::move(frame_invalidation)));
+
+  const size_t child_count_before = view->RootCcLayer()->children().size();
+  UpdateAllLifecyclePhasesForTest();
+
+  // LocalFrameView runs the complete Blink lifecycle first, then appends the
+  // validated UI-AI PictureLayer to the existing PaintArtifactCompositor root.
+  EXPECT_EQ(view->RootCcLayer()->children().size(), child_count_before + 1);
+}
 
 TEST_F(LocalFrameViewTest, SetPaintInvalidationDuringUpdateAllLifecyclePhases) {
   SetBodyInnerHTML("<div id='a' style='color: blue'>A</div>");
