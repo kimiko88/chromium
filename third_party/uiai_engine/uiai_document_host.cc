@@ -1,0 +1,235 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/uiai_engine/uiai_document_host.h"
+
+#include <algorithm>
+#include <string>
+#include <utility>
+
+#include "base/files/file_util.h"
+#include "base/hash/sha256.h"
+
+namespace uiai {
+namespace {
+
+DocumentMode ToDocumentMode(uint32_t mode) {
+  switch (mode) {
+    case 1:
+      return DocumentMode::kSgbinFastPath;
+    case 2:
+      return DocumentMode::kBlinkFallback;
+    default:
+      return DocumentMode::kProbing;
+  }
+}
+
+}  // namespace
+
+UiAiDocumentHost::UiAiDocumentHost(base::FilePath policy_cache_path,
+                                   base::FilePath snapshot_directory)
+    : engine_host_(uiai::create_engine_host()),
+      policy_cache_path_(std::move(policy_cache_path)),
+      snapshot_directory_(std::move(snapshot_directory)) {}
+
+UiAiDocumentHost::~UiAiDocumentHost() = default;
+
+DocumentMode UiAiDocumentHost::DecideNavigation(
+    const std::string& document_token,
+    const std::string& mime,
+    const std::string& origin,
+    const std::string& pathname,
+    bool enable_uiai_engine,
+    int32_t force_deopt_count,
+    uint64_t now_ms) {
+  const uiai::NavigationDecision decision = uiai::decide_navigation(
+      *engine_host_, rust::Str(document_token), rust::Str(mime),
+      rust::Str(origin), rust::Str(pathname), enable_uiai_engine,
+      force_deopt_count, now_ms);
+  mode_ = ToDocumentMode(decision.mode);
+  return mode_;
+}
+
+bool UiAiDocumentHost::ObserveSharedFlags(
+    const std::string& document_token,
+    base::span<const uint32_t> shared_flags,
+    uint64_t now_ms,
+    const std::string& preserved_state_json) {
+  const uiai::DeoptResult result = uiai::observe_shared_flags(
+      *engine_host_, rust::Str(document_token),
+      rust::Slice<const uint32_t>(shared_flags.data(), shared_flags.size()),
+      now_ms, rust::Str(preserved_state_json));
+  if (!result.requested)
+    return false;
+
+  mode_ = DocumentMode::kBlinkFallback;
+  if (runtime_deopt_callback_) {
+    runtime_deopt_callback_.Run(
+        std::string(result.preserved_state_json.data(),
+                    result.preserved_state_json.size()));
+  }
+  return true;
+}
+
+void UiAiDocumentHost::SetRuntimeDeoptCallback(
+    RuntimeDeoptCallback callback) {
+  runtime_deopt_callback_ = std::move(callback);
+}
+
+FrameWork UiAiDocumentHost::ClassifyFrameWork(uint8_t dirty_flag) const {
+  if (mode_ != DocumentMode::kSgbinFastPath)
+    return FrameWork::kBlinkLifecycle;
+  switch (dirty_flag) {
+    case 0:
+      return FrameWork::kNoop;
+    case 1:
+      // Compositor-only signals update cc::Layer properties. No Rust layout
+      // or Blink StyleEngine/LayoutNG invocation is needed for this frame.
+      return FrameWork::kCompositorOnly;
+    case 2:
+      return FrameWork::kLayoutAndPaint;
+    default:
+      return FrameWork::kBlinkLifecycle;
+  }
+}
+
+bool UiAiDocumentHost::LoadSitePolicyCache(uint64_t now_ms) {
+  if (policy_cache_path_.empty() ||
+      !base::PathExists(policy_cache_path_)) {
+    return true;
+  }
+  std::string bytes;
+  if (!base::ReadFileToString(policy_cache_path_, &bytes))
+    return false;
+  return uiai::policy_cache_load(
+      *engine_host_,
+      rust::Slice<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()),
+      now_ms);
+}
+
+bool UiAiDocumentHost::SaveSitePolicyCache() const {
+  if (policy_cache_path_.empty())
+    return false;
+  const std::vector<uint8_t> bytes = uiai::policy_cache_encode(*engine_host_);
+  if (!base::CreateDirectory(policy_cache_path_.DirName()))
+    return false;
+  return base::WriteFile(policy_cache_path_, bytes.data(),
+                         static_cast<int>(bytes.size())) ==
+         static_cast<int>(bytes.size());
+}
+
+base::FilePath UiAiDocumentHost::SnapshotPath(
+    const std::string& partition_key,
+    const std::string& pathname) const {
+  const std::string identity = partition_key + "\n" + pathname;
+  return snapshot_directory_.AppendASCII(
+      base::SHA256HashString(identity) + ".sgb");
+}
+
+bool UiAiDocumentHost::StorePostHydrationSnapshot(
+    const std::string& partition_key,
+    const std::string& pathname,
+    base::span<const uint8_t> effective_sgbin,
+    uint64_t created_at_ms,
+    uint64_t scene_fingerprint) {
+  std::vector<uint8_t> snapshot = uiai::snapshot_sgbin(
+      rust::Slice<const uint8_t>(
+          effective_sgbin.data(), effective_sgbin.size()));
+  if (snapshot.empty() || !base::CreateDirectory(snapshot_directory_))
+    return false;
+
+  const base::FilePath path = SnapshotPath(partition_key, pathname);
+  if (base::WriteFile(path, snapshot.data(),
+                      static_cast<int>(snapshot.size())) !=
+      static_cast<int>(snapshot.size())) {
+    return false;
+  }
+
+  uiai::cache_hydrated_snapshot(
+      *engine_host_, rust::Str(partition_key), rust::Str(pathname),
+      rust::Slice<const uint8_t>(snapshot.data(), snapshot.size()),
+      created_at_ms, scene_fingerprint);
+  return true;
+}
+
+bool UiAiDocumentHost::MapPostHydrationSnapshot(
+    const std::string& partition_key,
+    const std::string& pathname) {
+  auto mapping = std::make_unique<base::MemoryMappedFile>();
+  if (!mapping->Initialize(SnapshotPath(partition_key, pathname)))
+    return false;
+  if (mapping->length() < 32)
+    return false;
+  const auto bytes = base::span<const uint8_t>(
+      static_cast<const uint8_t*>(mapping->data()), mapping->length());
+  if (bytes[0] != 'S' || bytes[1] != 'G' ||
+      bytes[2] != 'B' || bytes[3] != '1') {
+    return false;
+  }
+  mapped_snapshot_ = std::move(mapping);
+  return true;
+}
+
+base::span<const uint8_t> UiAiDocumentHost::mapped_snapshot() const {
+  if (!mapped_snapshot_)
+    return {};
+  return base::span<const uint8_t>(
+      static_cast<const uint8_t*>(mapped_snapshot_->data()),
+      mapped_snapshot_->length());
+}
+
+bool UiAiDocumentHost::IsHydrationReady(
+    const std::string& document_token,
+    uint64_t fingerprint,
+    uint64_t now_ms) {
+  return uiai::observe_hydration_tree(
+      *engine_host_, rust::Str(document_token), fingerprint, now_ms);
+}
+
+void UiAiDocumentHost::NotifyRequestIdle(
+    const std::string& document_token) {
+  uiai::observe_request_idle(*engine_host_, rust::Str(document_token));
+}
+
+bool UiAiDocumentHost::IsHydrated(
+    const std::string& document_token,
+    uint64_t now_ms) const {
+  return uiai::is_hydrated(
+      *engine_host_, rust::Str(document_token), now_ms);
+}
+
+bool UiAiDocumentHost::BuildPaintBuffers(
+    base::span<const uint8_t> effective_sgbin,
+    float viewport_width,
+    float viewport_height,
+    std::vector<uint8_t>* op_bytes,
+    std::vector<uint8_t>* data_bytes) const {
+  if (!op_bytes || !data_bytes)
+    return false;
+  const uiai::PaintBuffers buffers = uiai::emit_paint(
+      rust::Slice<const uint8_t>(
+          effective_sgbin.data(), effective_sgbin.size()),
+      viewport_width, viewport_height);
+  op_bytes->assign(buffers.ops.begin(), buffers.ops.end());
+  data_bytes->assign(buffers.data.begin(), buffers.data.end());
+  return buffers.record_size == UiaiPaintController::kPaintOpRecordSize &&
+         op_bytes->size() % UiaiPaintController::kPaintOpRecordSize == 0;
+}
+
+std::vector<uint8_t> UiAiDocumentHost::RenderToSkPdf(
+    base::span<const uint8_t> effective_sgbin,
+    float page_width_pt,
+    float page_height_pt) const {
+  std::vector<uint8_t> ops;
+  std::vector<uint8_t> data;
+  if (!BuildPaintBuffers(effective_sgbin, page_width_pt, page_height_pt,
+                         &ops, &data)) {
+    return {};
+  }
+  return paint_controller_.RenderToSkPdf(
+      ops, data, page_width_pt, page_height_pt);
+}
+
+}  // namespace uiai
