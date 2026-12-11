@@ -3876,7 +3876,9 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
       ui_ai_compositor_layer_->has_frame() &&
       ui_ai_compositor_layer_->paint_generation() == paint_generation &&
       ui_ai_compositor_layer_->device_scale_factor() ==
-          device_scale_factor) {
+          device_scale_factor &&
+      ui_ai_compositor_layer_->layer()->bounds() ==
+          document_bounds.size()) {
     attach_layer();
     return;
   }
