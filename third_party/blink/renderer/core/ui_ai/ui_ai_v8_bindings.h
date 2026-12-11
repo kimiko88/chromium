@@ -90,6 +90,11 @@ class CORE_EXPORT UiAiV8Bindings final {
   bool UpdateViewportConstraints(float width, float height);
   uint64_t PaintGeneration() const;
   std::optional<UiAiPaintFrame> BuildPaintFrame() const;
+  // Native browser projections exported from the committed effective scene.
+  std::optional<std::string> BuildAXTreeUpdateJson() const;
+  std::optional<std::string> BuildAutofillFormsJson() const;
+  std::optional<std::string> HandleCdpCommand(const std::string& method,
+                                              const std::string& params_json);
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
   std::array<uint32_t, 3> ReadSharedFlags() const;
   void ClearDeoptFlag();
