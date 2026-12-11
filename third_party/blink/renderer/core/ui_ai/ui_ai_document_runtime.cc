@@ -117,6 +117,34 @@ void UiAiDocumentRuntime::DispatchSubmit(uint32_t node_idx) {
     bindings_->DispatchSubmit(node_idx);
 }
 
+bool UiAiDocumentRuntime::DispatchInputForLegacyId(
+    const String& id,
+    const String& value) {
+  auto node_idx = ResolveNodeId(id);
+  if (!node_idx)
+    return false;
+  DispatchInputEvent(*node_idx, value);
+  return true;
+}
+
+bool UiAiDocumentRuntime::DispatchChangeForLegacyId(
+    const String& id,
+    const String& value) {
+  auto node_idx = ResolveNodeId(id);
+  if (!node_idx)
+    return false;
+  DispatchChangeEvent(*node_idx, value);
+  return true;
+}
+
+bool UiAiDocumentRuntime::DispatchSubmitForLegacyId(const String& id) {
+  auto node_idx = ResolveNodeId(id);
+  if (!node_idx)
+    return false;
+  DispatchSubmit(*node_idx);
+  return true;
+}
+
 std::optional<uint32_t> UiAiDocumentRuntime::ResolveNodeId(
     const String& id) const {
   if (!IsActive())
