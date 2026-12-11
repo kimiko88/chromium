@@ -202,6 +202,15 @@ impl ProjectionSnapshot {
         Self::from_document(document, layout.clone(), runtime)
     }
 
+    /// Build all native projections from the runtime's committed effective
+    /// scene, including SPA patches and current SignalTable values.
+    pub fn from_runtime(runtime: &RuntimeState) -> Result<Self, ProjectionError> {
+        let document = runtime
+            .effective_document()
+            .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))?;
+        Self::from_document(document, runtime.layout_result().clone(), Some(runtime))
+    }
+
     pub fn from_sgbin(
         bytes: &[u8],
         constraints: Constraints,
