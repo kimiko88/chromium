@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "third_party/uiai_engine/uiai_paint_controller.h"
+#include "third_party/uiai_engine/uiai_compositor_layer.h"
 #include "third_party/uiai_engine/uiai_document_host.h"
 
 #include <array>
@@ -58,6 +59,54 @@ void AppendOp(std::vector<uint8_t>* bytes,
 
 std::array<float, 16> EmptyValues() {
   return {};
+}
+
+TEST(UiAiCompositorLayerTest, RecordsRasterizedFrameIntoCcDisplayList) {
+  UiAiCompositorLayer layer;
+  std::vector<uint8_t> operations;
+  AppendOp(&operations, 1, {2, 2, 10, 10}, EmptyValues(), 0xff0000ff);
+
+  ASSERT_TRUE(layer.UpdateFrame(operations, {}, 16.0f, 16.0f, 1.0f));
+  ASSERT_TRUE(layer.has_frame());
+  ASSERT_TRUE(layer.layer());
+  EXPECT_EQ(layer.layer()->bounds(), gfx::Size(16, 16));
+
+  auto display_list = layer.PaintContentsToDisplayList();
+  ASSERT_TRUE(display_list);
+  EXPECT_GT(display_list->TotalOpCount(), 0u);
+
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+  display_list->Raster(surface->getCanvas());
+  surface->flushAndSubmit();
+
+  SkPixmap pixels;
+  ASSERT_TRUE(surface->peekPixels(&pixels));
+  EXPECT_EQ(pixels.getColor(4, 4), SK_ColorRED);
+  EXPECT_EQ(pixels.getColor(0, 0), SK_ColorTRANSPARENT);
+}
+
+TEST(UiAiCompositorLayerTest, FailedFrameKeepsLastCommittedImage) {
+  UiAiCompositorLayer layer;
+  std::vector<uint8_t> operations;
+  AppendOp(&operations, 1, {0, 0, 16, 16}, EmptyValues(), 0x00ff00ff);
+  ASSERT_TRUE(layer.UpdateFrame(operations, {}, 16.0f, 16.0f, 1.0f));
+
+  const std::array<uint8_t, 3> malformed = {1, 2, 3};
+  EXPECT_FALSE(layer.UpdateFrame(malformed, {}, 16.0f, 16.0f, 1.0f));
+  EXPECT_TRUE(layer.has_frame());
+
+  auto display_list = layer.PaintContentsToDisplayList();
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+  display_list->Raster(surface->getCanvas());
+  surface->flushAndSubmit();
+
+  SkPixmap pixels;
+  ASSERT_TRUE(surface->peekPixels(&pixels));
+  EXPECT_EQ(pixels.getColor(8, 8), SK_ColorGREEN);
 }
 
 TEST(UiaiPaintControllerTest, RasterizesRectGradientAndClipWithExactPixels) {
