@@ -741,19 +741,17 @@ impl RuntimeState {
             if action.is_some() { break; }
             action_owner = node.parent;
         }
-        if let Some(action) = action {
-            let target_node = &self.nodes[hit_node_idx];
-            self.events.push_back(BridgeEvent {
-                event_type: kind.event_name().into(),
-                node_idx: hit_node_idx,
-                id: target_node.id.clone().or_else(|| {
-                    action_owner.and_then(|owner| self.nodes[owner].id.clone())
-                }),
-                action: Some(action.clone()),
-                name: target_node.name.clone(),
-                value: Some(format!("{x},{y}")),
-            });
-        }
+        let target_node = &self.nodes[hit_node_idx];
+        self.events.push_back(BridgeEvent {
+            event_type: kind.event_name().into(),
+            node_idx: hit_node_idx,
+            id: target_node.id.clone().or_else(|| {
+                action_owner.and_then(|owner| self.nodes[owner].id.clone())
+            }),
+            action: action.cloned(),
+            name: target_node.name.clone(),
+            value: Some(format!("{x},{y}")),
+        });
         Some(hit_node_idx)
     }
 
@@ -1098,6 +1096,24 @@ mod tests {
         assert_eq!(event.event_type, "click");
         assert_eq!(event.id.as_deref(), Some("save"));
         assert_eq!(event.action.as_deref(), Some("save"));
+    }
+
+    #[test]
+    fn pointer_events_are_emitted_without_named_actions() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(40.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(30.0)));
+        let mut button = SceneNode::new(NodeKind::Button);
+        button.id = Some("plain".into());
+        button.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(20.0)));
+        button.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+        root.children.push(button);
+        let mut state = runtime(ResolvedDocument::new(root), &[], Constraints::default());
+        assert_eq!(state.dispatch_pointer_event(5.0, 5.0, PointerEventKind::Click), Some(1));
+        let events = state.drain_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, None);
+        assert_eq!(events[0].id.as_deref(), Some("plain"));
     }
 
     #[test]
