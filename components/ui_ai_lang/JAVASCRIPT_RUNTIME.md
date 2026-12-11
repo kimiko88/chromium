@@ -73,7 +73,7 @@ Facade properties and operations:
 - classList.add/remove/toggle/contains use ClassStateMap signals when the converter emitted a binding. Unknown class toggles are conservatively marked LayoutRequired; they cannot synthesize CSS rules that were not present in the converter snapshot.
 - getBoundingClientRect reads the most recently committed LayoutResult.
 - style.display, opacity, color/backgroundColor, zIndex, borderRadius and filter map to supported scene properties.
-- style.transform accepts only translate(), translateX(), translateY(), scale() and rotate() in px/deg/rad/turn forms. These are lowered to translate_x, translate_y, scale and rotate properties and do not require a layout pass.
+- style.transform accepts only translate(), translateX(), translateY(), scale() and rotate() in px/deg/rad/turn forms. These are lowered to translate_x, translate_y, scale and rotate properties and do not require a layout pass. The independent hit-test transform cache follows those changes, so pointer targeting stays aligned with the compositor result.
 - addEventListener/removeEventListener support click, input, change and submit.
 
 The facade preserves id, name, class, value, data-* attributes and the original tag name as immutable scene metadata. Selector queries return a facade for the corresponding node index.
@@ -94,6 +94,10 @@ For an active UI-AI document, Blink's EventHandler forwards real mouse/touch coo
 
 Blink's HTMLInputElement/HTMLTextAreaElement/TextControlElement hooks forward user-edited values by converted id or unique `name` into DispatchInputEvent/DispatchChangeEvent. HTMLFormElement routes a converted form by id or unique `name` in PrepareForSubmission and queues DispatchSubmit instead of performing a second native navigation. The submit handler is delivered at the next lifecycle commit; the shim does not emulate a synchronous cancelable DOM SubmitEvent or native default-prevention/navigation semantics. Controls/forms without a mapped id or unique name stay on Blink's legacy path.
 
+Compositor transforms use a separate preorder affine cache for hit-testing. Translate/rotate/scale mutations (including signal-bound transforms) update that cache without touching LayoutResult or layout_generation; pointer coordinates are inverse-transformed before testing each node's committed layout box.
+
+Converted buttons need an explicit action: use data-action or data-on-click. data-on-click is lowered to a transparent Interact wrapper and is also accepted as the button's action binding. A form must carry an explicit action attribute (action="" is valid); otherwise the browser's implicit current-document URL is not guessed and the converter marks the subtree ForceDeopt.
+
 ForceDeopt pages never install the UI-AI runtime, so their normal Blink input/event path remains active. Input/accessibility/selection behavior for a fully native UI-AI surface still requires the separate renderer/accessibility integration described by the broader browser architecture.
 
 ## Examples
@@ -103,6 +107,6 @@ ForceDeopt pages never install the UI-AI runtime, so their normal Blink input/ev
 
 ## Tests and verification
 
-js_bridge.rs includes unit tests for pointer hit testing, action dispatch, compositor/layout dirty classification, single-layout microtask batching, transaction rollback, class-state geometry/compositor toggles, text metric failure/retry, pointerenter/leave transitions, unique-name selector resolution, input/submit JSON serialization and display:none hit-test behavior.
+js_bridge.rs includes unit tests for pointer hit testing, transform-aware hit testing without a layout pass, action dispatch through Interact wrappers, compositor/layout dirty classification, single-layout microtask batching, transaction rollback, class-state geometry/compositor toggles, text metric failure/retry, pointerenter/leave transitions, unique-name selector resolution, input/submit JSON serialization and display:none hit-test behavior.
 
 These tests and the CXX/Chromium integration have not been compiled or run in a configured Chromium output directory in this task. The GN targets, generated CXX header, Oilpan frame lifecycle and V8 binding signatures must be built and tested in the fork before treating this branch as production-ready.
