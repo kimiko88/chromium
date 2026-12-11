@@ -108,6 +108,7 @@ pub enum ProjectionError {
     InvalidNodeIndex(u32),
     InvalidUtf8Boundary,
     InvalidAutofillTarget(u32),
+    DuplicateAutofillTarget(u32),
     InvalidTranslationTarget(u32),
     DuplicateTranslationTarget(u32),
     Paint(String),
@@ -546,7 +547,9 @@ impl ProjectionSnapshot {
             name: String::new(),
             value: None,
             child_ids: root_children,
-            relative_bounds: ProjectionRect::default(),
+            relative_bounds: self.nodes.first()
+                .map(|node| node.absolute_bounds)
+                .unwrap_or_default(),
             hierarchical_level: None,
             disabled: false,
             focused: false,
@@ -669,7 +672,7 @@ impl ProjectionSnapshot {
                 NodeKind::Image => AXRole::Image,
                 NodeKind::Link => AXRole::Link,
                 NodeKind::Form => AXRole::Form,
-                NodeKind::Text => AXRole::StaticText,
+                NodeKind::Text | NodeKind::Run | NodeKind::Prose => AXRole::StaticText,
                 _ => AXRole::GenericContainer,
             },
         };
@@ -1265,15 +1268,31 @@ pub fn extract_form_data(scene: &HybridScene<'_>, layout: &LayoutResult) -> Resu
     Ok(ProjectionSnapshot::from_scene(scene, layout)?.extract_form_data())
 }
 
+/// Queue a validated Autofill batch for the normal frame scheduler. Every
+/// target is checked before any field/event is changed; a node is accepted
+/// only once per batch.
+pub fn queue_autofill_values(
+    runtime: &mut RuntimeState,
+    patches: &[(u32, String)],
+) -> Result<(), ProjectionError> {
+    let mut seen = BTreeSet::new();
+    for (node_idx, _) in patches {
+        if !seen.insert(*node_idx) {
+            return Err(ProjectionError::DuplicateAutofillTarget(*node_idx));
+        }
+    }
+    runtime
+        .apply_autofill_batch(patches)
+        .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))
+}
+
 /// Applies all autofill values atomically to the JS runtime. This updates its
 /// DynamicPatchTable and queues the corresponding input events in one batch.
 pub fn apply_autofill_values(
     runtime: &mut RuntimeState,
     patches: &[(u32, String)],
 ) -> Result<(), ProjectionError> {
-    runtime
-        .apply_autofill_batch(patches)
-        .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))?;
+    queue_autofill_values(runtime, patches)?;
     // Autofill changes values, not geometry. Committing with an unavailable
     // text measurer is therefore safe and leaves LayoutResult untouched.
     runtime
