@@ -1763,6 +1763,7 @@ test("content_browsertests") {
     "../browser/vibration_browsertest.cc",
     "../browser/web_contents/file_chooser_impl_browsertest.cc",
     "../browser/web_contents/opened_by_dom_browsertest.cc",
+    "../browser/uiai/uiai_browsertest.cc",
     "../browser/web_contents/web_contents_impl_browsertest.cc",
     "../browser/web_contents/web_contents_observer_browsertest.cc",
     "../browser/web_package/signed_exchange_reporter_browsertest.cc",
@@ -2071,6 +2072,7 @@ test("content_browsertests") {
     "//ui/shell_dialogs",
     "//ui/snapshot",
     "//ui/webui:test_support",
+    "//third_party/uiai_engine:uiai_document_host",
   ]
 
   if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {

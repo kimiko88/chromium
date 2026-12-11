@@ -96,6 +96,7 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_client.h"
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
 #include "third_party/blink/renderer/core/frame/local_frame_metrics_aggregator.h"
 #include "third_party/blink/renderer/core/frame/location.h"
 #include "third_party/blink/renderer/core/frame/page_scale_constraints_set.h"
@@ -206,6 +207,7 @@
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/uiai_engine/uiai_compositor_layer.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-blink.h"
 #include "ui/gfx/geometry/point_conversions.h"
@@ -555,6 +557,13 @@ void LocalFrameView::ForAllRemoteFrameViews(
 
 void LocalFrameView::Dispose() {
   CHECK(!IsInPerformLayout());
+
+  // Detach the non-Oilpan cc layer before the view and its root compositor
+  // structures are torn down (LocalFrameView instances may also be reused).
+  if (ui_ai_compositor_layer_) {
+    ui_ai_compositor_layer_->layer()->RemoveFromParent();
+    ui_ai_compositor_layer_.reset();
+  }
 
   // TODO(dcheng): It's wrong that the frame can be detached before the
   // LocalFrameView. Figure out what's going on and fix LocalFrameView to be
@@ -3389,8 +3398,13 @@ void LocalFrameView::RunPaintLifecyclePhase(PaintBenchmarkMode benchmark_mode) {
   // While printing or capturing a paint preview of a document, the paint walk
   // is done into a special canvas. There is no point doing a normal paint step
   // (or animations update) when in this mode.
-  if (AnyFrameIsPrintingOrPaintingPreview())
+  if (AnyFrameIsPrintingOrPaintingPreview()) {
+    if (ui_ai_compositor_layer_) {
+      ui_ai_compositor_layer_->layer()->RemoveFromParent();
+      ui_ai_compositor_layer_.reset();
+    }
     return;
+  }
 
   bool needed_full_update = false;
   {
@@ -3409,6 +3423,11 @@ void LocalFrameView::RunPaintLifecyclePhase(PaintBenchmarkMode benchmark_mode) {
                          paint_artifact_compositor_->NeedsUpdate() ==
                              PaintArtifactCompositor::UpdateType::kFull;
     PushPaintArtifactToCompositor(paint_controller.has_value());
+
+    // Keep Blink's full style/layout/pre-paint/paint lifecycle intact. The
+    // UI-AI output is an additional validated cc::PictureLayer submitted only
+    // after the normal Blink root is ready; any deopt or paint miss removes it.
+    UpdateUiAiCompositorLayer();
   }
 
   size_t total_animations_count = 0;
@@ -3796,6 +3815,97 @@ void LocalFrameView::PushPaintArtifactToCompositor(bool repainted) {
       paint_controller_persistent_data_->GetPaintArtifact(),
       viewport_properties, scroll_translation_nodes,
       std::move(view_transition_requests));
+}
+
+void LocalFrameView::UpdateUiAiCompositorLayer() {
+  auto remove_layer = [this]() {
+    if (!ui_ai_compositor_layer_)
+      return;
+    ui_ai_compositor_layer_->layer()->RemoveFromParent();
+    ui_ai_compositor_layer_.reset();
+  };
+
+  LocalDOMWindow* window = frame_ ? frame_->DomWindow() : nullptr;
+  UiAiDocumentRuntime* runtime =
+      window ? UiAiDocumentRuntime::FromIfExists(*window) : nullptr;
+  cc::Layer* root_layer = RootCcLayer();
+
+  LayoutView* layout_view = GetLayoutView();
+  Page* page = GetPage();
+
+  // The initial adapter is deliberately limited to an unscrolled main-frame
+  // viewport. RootCcLayer() is the PaintArtifactCompositor root and does not
+  // automatically inherit Blink's scroll/property-tree nodes for a new child.
+  // Until those nodes are explicitly bridged, every other case must stay on
+  // Blink rather than display a UI-AI surface at the wrong document position.
+  if (!runtime || !runtime->IsActive() || !root_layer ||
+      !frame_->IsMainFrame() || frame_->Tree().FirstChild() ||
+      !page || !layout_view || !frame_->GetDocument() ||
+      !scrollable_areas_with_scroll_node_.empty() ||
+      frame_->LayoutZoomFactor() != 1.0f ||
+      page->GetVisualViewport().Scale() != 1.0f) {
+    remove_layer();
+    return;
+  }
+
+  const gfx::Rect document_bounds =
+      ToPixelSnappedRect(layout_view->DocumentRect());
+  if (document_bounds.x() != 0 || document_bounds.y() != 0 ||
+      document_bounds.size() != Size() ||
+      document_bounds.width() > Size().width() ||
+      document_bounds.height() > Size().height()) {
+    remove_layer();
+    return;
+  }
+
+  const float device_scale_factor =
+      frame_->GetDocument()->DevicePixelRatio();
+  const uint64_t paint_generation = runtime->PaintGeneration();
+
+  auto attach_layer = [this, root_layer]() {
+    scoped_refptr<cc::PictureLayer> layer = ui_ai_compositor_layer_->layer();
+    if (layer->parent() != root_layer) {
+      layer->RemoveFromParent();
+      root_layer->AddChild(layer);
+    }
+  };
+
+  // Do not export SGBIN, walk the scene or rasterize again when the runtime
+  // has not committed a visual change and the device scale is unchanged.
+  if (ui_ai_compositor_layer_ &&
+      ui_ai_compositor_layer_->has_frame() &&
+      ui_ai_compositor_layer_->paint_generation() == paint_generation &&
+      ui_ai_compositor_layer_->device_scale_factor() ==
+          device_scale_factor &&
+      ui_ai_compositor_layer_->layer()->bounds() ==
+          document_bounds.size()) {
+    attach_layer();
+    return;
+  }
+
+  std::optional<UiAiPaintFrame> frame = runtime->BuildPaintFrame();
+  if (!frame || frame->generation != paint_generation ||
+      frame->content_width < document_bounds.width() - 1.0f ||
+      frame->content_width > document_bounds.width() + 1.0f ||
+      frame->content_height < document_bounds.height() - 1.0f ||
+      frame->content_height > document_bounds.height() + 1.0f) {
+    remove_layer();
+    return;
+  }
+
+  if (!ui_ai_compositor_layer_) {
+    ui_ai_compositor_layer_ =
+        std::make_unique<uiai::UiAiCompositorLayer>();
+  }
+
+  if (!ui_ai_compositor_layer_->UpdateFrame(
+          frame->op_bytes, frame->data, frame->content_width,
+          frame->content_height, device_scale_factor, frame->generation)) {
+    remove_layer();
+    return;
+  }
+
+  attach_layer();
 }
 
 void LocalFrameView::AppendViewTransitionRequests(

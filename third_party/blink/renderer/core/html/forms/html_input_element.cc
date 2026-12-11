@@ -30,6 +30,8 @@
 
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+
 #include <stddef.h>
 
 #include "base/compiler_specific.h"
@@ -1566,6 +1568,17 @@ void HTMLInputElement::SetValueFromRenderer(const String& value) {
     needs_to_update_view_value_ = false;
   }
   CheckIfValueWasReverted(value);
+
+  // The UI-AI scene has no mutable input DOM node. Mirror user edits through
+  // the LegacyIdMap so JS listeners attached to the lightweight facade receive
+  // the same value without rebuilding a DOM subtree.
+  if (LocalDOMWindow* window = GetDocument().domWindow()) {
+    if (UiAiDocumentRuntime* runtime =
+            UiAiDocumentRuntime::FromIfExists(*window);
+        runtime && runtime->IsActive()) {
+      runtime->DispatchInputForLegacyControl(GetIdAttribute(), GetName(), value);
+    }
+  }
 
   // Input event is fired by the Node::defaultEventHandler for editable
   // controls.

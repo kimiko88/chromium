@@ -25,6 +25,8 @@
 
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
 
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+
 #include <algorithm>
 #include <limits>
 
@@ -903,6 +905,21 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
       }
     }
   }
+
+  // The validity checks and cancelable native submit event have now run. Route
+  // a valid, non-canceled converted form to the scene event queue and suppress
+  // only the subsequent navigation step.
+  if (should_submit) {
+    if (LocalDOMWindow* window = GetDocument().domWindow()) {
+      if (UiAiDocumentRuntime* runtime =
+              UiAiDocumentRuntime::FromIfExists(*window);
+          runtime && runtime->IsActive() &&
+          runtime->DispatchSubmitForLegacyForm(GetIdAttribute(), GetName())) {
+        should_submit = false;
+      }
+    }
+  }
+
   if (should_submit) {
     // If this form already made a request to navigate another frame which is
     // still pending, then we should cancel that one.

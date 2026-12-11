@@ -28,6 +28,8 @@
 
 #include "third_party/blink/renderer/core/input/event_handler.h"
 
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+
 #include <memory>
 #include <utility>
 
@@ -856,6 +858,29 @@ WebInputEventResult EventHandler::HandlePointerEvent(
     const WebPointerEvent& web_pointer_event,
     const Vector<WebPointerEvent>& coalesced_events,
     const Vector<WebPointerEvent>& predicted_events) {
+  if (web_pointer_event.pointer_type != WebPointerProperties::PointerType::kMouse) {
+    if (LocalDOMWindow* window = frame_->DomWindow()) {
+      if (UiAiDocumentRuntime* runtime =
+              UiAiDocumentRuntime::FromIfExists(*window);
+          runtime && runtime->IsActive()) {
+        const gfx::PointF& position = web_pointer_event.PositionInWidget();
+        switch (web_pointer_event.GetType()) {
+          case WebInputEvent::Type::kPointerMove:
+          case WebInputEvent::Type::kPointerRawUpdate:
+            runtime->DispatchPointerEvent(position.x(), position.y(), "pointermove");
+            break;
+          case WebInputEvent::Type::kPointerUp:
+            runtime->DispatchPointerEvent(position.x(), position.y(), "click");
+            break;
+          case WebInputEvent::Type::kPointerDown:
+            break;
+          default:
+            break;
+        }
+        return WebInputEventResult::kHandledApplication;
+      }
+    }
+  }
   return pointer_event_manager_->HandlePointerEvent(
       web_pointer_event, coalesced_events, predicted_events);
 }
@@ -874,6 +899,16 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
   mouse_event_manager_->HandleMousePressEventUpdateStates(mouse_event);
   if (!frame_->View())
     return WebInputEventResult::kNotHandled;
+
+  if (LocalDOMWindow* window = frame_->DomWindow()) {
+    if (UiAiDocumentRuntime* runtime =
+            UiAiDocumentRuntime::FromIfExists(*window);
+        runtime && runtime->IsActive()) {
+      // The UI-AI scene has its own hit-test target. Do not dispatch a second
+      // mouse event into Blink's legacy mutable DOM tree.
+      return WebInputEventResult::kHandledApplication;
+    }
+  }
 
   HitTestRequest request(HitTestRequest::kActive);
   // Save the document point we generate in case the window coordinate is
@@ -1041,6 +1076,16 @@ WebInputEventResult EventHandler::HandleMouseMoveEvent(
     const Vector<WebMouseEvent>& predicted_events) {
   TRACE_EVENT0("blink", "EventHandler::handleMouseMoveEvent");
   DCHECK(event.GetType() == WebInputEvent::Type::kMouseMove);
+  if (LocalDOMWindow* window = frame_->DomWindow()) {
+    if (UiAiDocumentRuntime* runtime =
+            UiAiDocumentRuntime::FromIfExists(*window);
+        runtime && runtime->IsActive()) {
+      const gfx::PointF& position = event.PositionInWidget();
+      runtime->DispatchPointerEvent(position.x(), position.y(), "pointermove");
+      mouse_event_manager_->SetLastKnownMousePosition(event);
+      return WebInputEventResult::kHandledApplication;
+    }
+  }
   HitTestResult hovered_node_result;
   HitTestLocation location;
   WebInputEventResult result =
@@ -1065,6 +1110,17 @@ WebInputEventResult EventHandler::HandleMouseMoveEvent(
 void EventHandler::HandleMouseLeaveEvent(const WebMouseEvent& event) {
   TRACE_EVENT0("blink", "EventHandler::handleMouseLeaveEvent");
   DCHECK(event.GetType() == WebInputEvent::Type::kMouseLeave);
+
+  if (LocalDOMWindow* window = frame_->DomWindow()) {
+    if (UiAiDocumentRuntime* runtime =
+            UiAiDocumentRuntime::FromIfExists(*window);
+        runtime && runtime->IsActive()) {
+      const gfx::PointF& position = event.PositionInWidget();
+      runtime->DispatchPointerEvent(position.x(), position.y(), "pointerleave");
+      pointer_event_manager_->RemoveLastMousePosition();
+      return;
+    }
+  }
 
   Page* page = frame_->GetPage();
   if (page)
@@ -1274,6 +1330,26 @@ WebInputEventResult EventHandler::HandleMouseReleaseEvent(
   // This check is needed to suppress such an event (crbug.com/574959)
   if (mouse_event.button == WebPointerProperties::Button::kNoButton)
     return WebInputEventResult::kHandledSuppressed;
+
+  if (LocalDOMWindow* window = frame_->DomWindow()) {
+    if (UiAiDocumentRuntime* runtime =
+            UiAiDocumentRuntime::FromIfExists(*window);
+        runtime && runtime->IsActive()) {
+      mouse_event_manager_->ReleaseMousePress();
+      mouse_event_manager_->SetLastKnownMousePosition(mouse_event);
+      mouse_event_manager_->HandleMouseReleaseEventUpdateStates();
+      if (mouse_event.button == WebPointerProperties::Button::kLeft &&
+          !mouse_event.FromTouch()) {
+        const gfx::PointF& position = mouse_event.PositionInWidget();
+        runtime->DispatchPointerEvent(position.x(), position.y(), "click");
+      }
+      if (MouseEvent::WebInputEventModifiersToButtons(
+              mouse_event.GetModifiers()) == 0) {
+        ReleaseMouseCaptureFromLocalRoot();
+      }
+      return WebInputEventResult::kHandledApplication;
+    }
+  }
 
   if (!mouse_event.FromTouch())
     frame_->Selection().SetCaretBlinkingSuspended(false);

@@ -1,0 +1,17 @@
+state count: f32 = 0;
+state detailsOpacity: f32 = 0;
+
+col(id: "root", w: 360px, gap: 12px, pad: 16px) {
+  col(id: "counter-panel", gap: 8px, pad: 12px, bg: #f0f0f0, radius: 12px) {
+    text(id: "counter", intrinsic_w: 44px, intrinsic_h: 24px) "0"
+    row(gap: 8px) {
+      btn(id: "decrement", action: "decrement", w: 40px, h: 36px) "−"
+      btn(id: "increment", action: "increment", w: 40px, h: 36px) "+"
+      btn(id: "reset", action: "reset", w: 64px, h: 36px) "Reset"
+    }
+  }
+  btn(id: "toggle-details", action: "toggle-details", w: 160px, h: 36px) "Show details"
+  box(id: "details", w: 328px, h: 56px, pad: 10px, bg: #e7eefb, radius: 8px, opacity: $detailsOpacity) {
+    text(id: "details-copy", intrinsic_w: 260px, intrinsic_h: 20px) "Details panel"
+  }
+}

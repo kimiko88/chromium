@@ -1,0 +1,14 @@
+[package]
+name = "ui_ai_lang"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+description = "Safe AI-native scene graph, SGBIN and Blink snapshot conversion"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]

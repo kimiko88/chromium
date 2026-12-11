@@ -88,6 +88,10 @@ namespace viz {
 class FrameTimingDetails;
 }
 
+namespace uiai {
+class UiAiCompositorLayer;
+}  // namespace uiai
+
 namespace blink {
 class AXObjectCache;
 class ChromeClient;
@@ -462,6 +466,10 @@ class CORE_EXPORT LocalFrameView final
     base::AutoReset<bool> resetter_;
   };
   friend class InvalidationDisallowedScope;
+
+  // Publish a committed UI-AI frame as a cc overlay. Blink lifecycle and
+  // PaintArtifactCompositor remain authoritative and are never skipped here.
+  void UpdateUiAiCompositorLayer();
 
   // This for doing work that needs to run synchronously at the end of lifecycle
   // updates.
@@ -1413,6 +1421,10 @@ class CORE_EXPORT LocalFrameView final
   // frame updates and repaints.
   Member<PaintControllerPersistentData> paint_controller_persistent_data_;
   Member<PaintArtifactCompositor> paint_artifact_compositor_;
+
+  // A non-Oilpan client owned by this LocalFrameView. Its PictureLayer is
+  // attached after Blink has updated the normal PaintArtifactCompositor root.
+  std::unique_ptr<uiai::UiAiCompositorLayer> ui_ai_compositor_layer_;
 
   scoped_refptr<LocalFrameMetricsAggregator> metrics_aggregator_;
   unsigned forced_layout_stack_depth_;

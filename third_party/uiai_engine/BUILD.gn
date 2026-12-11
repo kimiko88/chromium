@@ -1,0 +1,60 @@
+# Copyright 2026
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/rust/rust_static_library.gni")
+import("//testing/test.gni")
+
+rust_static_library("uiai_engine") {
+  crate_root = "src/lib.rs"
+  edition = "2024"
+  allow_unsafe = true
+  cxx_bindings = [ "src/chromium_bridge.rs" ]
+  sources = [
+    "src/chromium_bridge.rs",
+    "src/lib.rs",
+  ]
+  deps = [
+    "//components/ui_ai_lang:ui_ai_lang",
+    "//third_party/rust/cxx/v1:lib",
+  ]
+}
+
+source_set("uiai_document_host") {
+  sources = [
+    "uiai_document_host.cc",
+    "uiai_document_host.h",
+  ]
+  deps = [
+    ":uiai_engine",
+    ":uiai_paint_controller",
+    "//base",
+  ]
+}
+
+source_set("uiai_paint_controller") {
+  sources = [
+    "uiai_compositor_layer.cc",
+    "uiai_compositor_layer.h",
+    "uiai_paint_controller.cc",
+    "uiai_paint_controller.h",
+  ]
+  deps = [
+    "//base",
+    "//cc",
+    "//skia",
+  ]
+}
+
+test("uiai_engine_unittests") {
+  testonly = true
+  sources = [ "uiai_host_unittest.cc" ]
+  deps = [
+    ":uiai_document_host",
+    ":uiai_engine",
+    ":uiai_paint_controller",
+    "//base",
+    "//skia",
+    "//testing/gtest",
+  ]
+}
