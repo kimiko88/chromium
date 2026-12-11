@@ -201,8 +201,10 @@ bool BuildAXTreeUpdateFromJson(std::string_view json,
     candidate.nodes.push_back(std::move(data));
   }
 
-  if (candidate.nodes.front().id != candidate.root_id)
+  if (candidate.nodes.front().id != candidate.root_id ||
+      candidate.nodes.front().role != ax::mojom::Role::kRootWebArea) {
     return false;
+  }
   if (focused_node)
     candidate.tree_data.focus_id = *focused_node;
 
