@@ -98,11 +98,13 @@ SkRect ToRect(const DecodedOp& op) {
                           op.bounds[2], op.bounds[3]);
 }
 
+// PaintOp uses the same RGBA32 packing as the UI-AI parser and SGBIN:
+// 0xRRGGBBAA. Skia's packed SkColor convention is ARGB, so reorder here.
 SkColor ToSkColor(uint32_t color) {
-  return SkColorSetARGB((color >> 24) & 0xff,
+  return SkColorSetARGB(color & 0xff,
+                        (color >> 24) & 0xff,
                         (color >> 16) & 0xff,
-                        (color >> 8) & 0xff,
-                        color & 0xff);
+                        (color >> 8) & 0xff);
 }
 
 std::string Payload(base::span<const uint8_t> data, const DecodedOp& op) {
