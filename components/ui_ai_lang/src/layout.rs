@@ -67,6 +67,7 @@ pub(crate) enum LayoutValue<'a> {
     Number(f32),
     Pair(f32, f32),
     Text(&'a str),
+    OwnedText(String),
 }
 #[derive(Clone, Debug)]
 pub(crate) struct LayoutProperty<'a> {
@@ -99,11 +100,16 @@ fn number<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<f32> {
         LayoutValue::Pair(first, _second) if key == PropertyKey::IntrinsicWidth || key == PropertyKey::Width => Some(*first),
         LayoutValue::Pair(_first, second) if key == PropertyKey::IntrinsicHeight || key == PropertyKey::Height => Some(*second),
         LayoutValue::Text(value) => parse_length_text(value),
+        LayoutValue::OwnedText(value) => parse_length_text(value),
         _ => None,
     }
 }
 fn text<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<&'a str> {
-    match read_property(node, key)? { LayoutValue::Text(value) => Some(value), _ => None }
+    match read_property(node, key)? {
+        LayoutValue::Text(value) => Some(*value),
+        LayoutValue::OwnedText(value) => Some(value.as_str()),
+        _ => None,
+    }
 }
 fn clamp(value: f32, min: f32, max: f32) -> f32 { value.max(min).min(max) }
 fn gap(node: &LayoutNode<'_>, row_axis: bool) -> f32 {
@@ -184,6 +190,7 @@ fn padding(node: &LayoutNode<'_>) -> (f32, f32, f32, f32) {
         Some(LayoutValue::Number(value)) => (*value, *value, *value, *value),
         Some(LayoutValue::Pair(vertical, horizontal)) => (*vertical, *horizontal, *vertical, *horizontal),
         Some(LayoutValue::Text(value)) => parse_padding_text(value).unwrap_or((0.0, 0.0, 0.0, 0.0)),
+        Some(LayoutValue::OwnedText(value)) => parse_padding_text(value).unwrap_or((0.0, 0.0, 0.0, 0.0)),
         _ => (0.0, 0.0, 0.0, 0.0),
     }
 }
@@ -275,6 +282,17 @@ fn validate_layout_value(key: PropertyKey, value: &LayoutValue<'_>) -> Result<()
                 return Err(LayoutError::UnsupportedLengthUnit);
             }
         }
+        (PropertyKey::Pad, LayoutValue::OwnedText(text)) => {
+            if parse_padding_text(text).is_none() {
+                return Err(LayoutError::UnsupportedLengthUnit);
+            }
+        }
+        (key, LayoutValue::OwnedText(text)) if geometry_property(key) => {
+            let text = text.trim();
+            if text != "auto" && parse_length_text(text).is_none() {
+                return Err(LayoutError::UnsupportedLengthUnit);
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -340,12 +358,12 @@ fn layout_value_from_view_with_signals<'data>(
 
 fn layout_value_from_owned<'data>(
     view: &SceneGraphView<'data>,
-    value: &'data PropertyValue,
+    value: &PropertyValue,
 ) -> Result<Option<LayoutValue<'data>>, LayoutError> {
     match value {
         PropertyValue::F32(value) => Ok(Some(LayoutValue::Number(*value))),
         PropertyValue::DimPair(a, b) => Ok(Some(LayoutValue::Pair(*a, *b))),
-        PropertyValue::String(value) => Ok(Some(LayoutValue::Text(value.as_str()))),
+        PropertyValue::String(value) => Ok(Some(LayoutValue::OwnedText(value.clone()))),
         PropertyValue::TokenRef(index) => {
             let resolved = view.resolve_theme_token(*index).ok_or(LayoutError::InvalidProperty)?;
             layout_value_from_view(view, &resolved)
