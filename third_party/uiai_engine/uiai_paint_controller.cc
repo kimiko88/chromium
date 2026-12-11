@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "modules/skparagraph/include/FontCollection.h"
+#include "third_party/skia/include/docs/SkPDFDocument.h"
 #include "modules/skparagraph/include/Paragraph.h"
 #include "modules/skparagraph/include/ParagraphBuilder.h"
 #include "modules/skparagraph/include/ParagraphStyle.h"
@@ -29,8 +30,6 @@
 #include "third_party/skia/include/core/SkStream.h"
 #include "third_party/skia/include/effects/SkGradientShader.h"
 #include "third_party/skia/include/utils/SkParsePath.h"
-#include "third_party/skia/modules/skparagraph/include/Paragraph.h"
-#include "third_party/skia/modules/skparagraph/include/ParagraphBuilder.h"
 
 namespace uiai {
 namespace {
@@ -125,16 +124,19 @@ void ShapeAndDrawText(SkCanvas* canvas,
 
   skia::textlayout::ParagraphStyle paragraph_style;
   paragraph_style.setTextAlign(skia::textlayout::TextAlign::kStart);
-  skia::textlayout::ParagraphBuilder builder(paragraph_style,
-                                              font_collection);
+  std::unique_ptr<skia::textlayout::ParagraphBuilder> builder =
+      skia::textlayout::ParagraphBuilder::make(paragraph_style,
+                                               font_collection);
+  if (!builder)
+    return;
   skia::textlayout::TextStyle text_style;
   text_style.setFontSize(op.values[0] > 0.0f ? op.values[0] : 16.0f);
   text_style.setColor(ToSkColor(op.color));
-  builder.pushStyle(text_style);
-  builder.addText(text.data(), text.size());
-  builder.pop();
+  builder->pushStyle(text_style);
+  builder->addText(text.data(), text.size());
+  builder->pop();
 
-  std::unique_ptr<skia::textlayout::Paragraph> paragraph = builder.Build();
+  std::unique_ptr<skia::textlayout::Paragraph> paragraph = builder->Build();
   if (!paragraph)
     return;
   paragraph->layout(std::max(0.0f, op.bounds[2]));
@@ -295,7 +297,7 @@ std::vector<uint8_t> UiaiPaintController::RenderToSkPdf(
   if (!canvas)
     return {};
   if (!Replay(op_bytes, data, canvas, image_resolver)) {
-    document->abort();
+    document->close();
     return {};
   }
   document->endPage();
