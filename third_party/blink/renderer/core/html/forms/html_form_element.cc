@@ -737,18 +737,6 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
     return;
   }
 
-  // Converted forms submit through the scene event queue rather than the
-  // original DOM form submission algorithm. This prevents a second navigation
-  // while JS handles the scene-level submit event.
-  if (LocalDOMWindow* window = GetDocument().domWindow()) {
-    if (UiAiDocumentRuntime* runtime =
-            UiAiDocumentRuntime::FromIfExists(*window);
-        runtime && runtime->IsActive() &&
-        runtime->DispatchSubmitForLegacyId(GetIdAttribute())) {
-      return;
-    }
-  }
-
   if (!isConnected()) {
     GetDocument().AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         mojom::ConsoleMessageSource::kJavaScript,
@@ -917,6 +905,21 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
       }
     }
   }
+
+  // The validity checks and cancelable native submit event have now run. Route
+  // a valid, non-canceled converted form to the scene event queue and suppress
+  // only the subsequent navigation step.
+  if (should_submit) {
+    if (LocalDOMWindow* window = GetDocument().domWindow()) {
+      if (UiAiDocumentRuntime* runtime =
+              UiAiDocumentRuntime::FromIfExists(*window);
+          runtime && runtime->IsActive() &&
+          runtime->DispatchSubmitForLegacyId(GetIdAttribute())) {
+        should_submit = false;
+      }
+    }
+  }
+
   if (should_submit) {
     // If this form already made a request to navigate another frame which is
     // still pending, then we should cancel that one.
