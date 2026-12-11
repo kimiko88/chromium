@@ -1213,12 +1213,12 @@ impl FlatTextIndex {
     fn rebuild_text(&mut self) {
         self.full_text.clear();
         self.spans.clear();
-        for index in 0..self.leaves.len() {
-            let leaf = &self.leaves[index];
+        let mut previous_block: Option<u32> = None;
+        for leaf in &self.leaves {
             if leaf.text.is_empty() {
                 continue;
             }
-            if index > 0 && self.leaves[index - 1].block_owner != leaf.block_owner {
+            if previous_block.is_some_and(|previous| previous != leaf.block_owner) {
                 if let Some(previous_span) = self.spans.last_mut() {
                     previous_span.is_block_boundary = true;
                 }
@@ -1233,6 +1233,7 @@ impl FlatTextIndex {
                 node_idx: leaf.node_idx,
                 is_block_boundary: false,
             });
+            previous_block = Some(leaf.block_owner);
         }
     }
 
@@ -1920,6 +1921,36 @@ mod tests {
         assert!(copied.contains("Ricerca"));
         assert!(copied.contains("nativa"));
         assert!(!copied.contains("\n"));
+    }
+
+    #[test]
+    fn block_text_spans_insert_newline_only_between_distinct_block_owners() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        for value in ["Primo blocco", "Secondo blocco"] {
+            let mut block = SceneNode::new(NodeKind::Col);
+            block.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(300.0)));
+            block.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(30.0)));
+            let mut text = SceneNode::new(NodeKind::Text).with_payload(value);
+            text.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(200.0)));
+            text.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+            block.children.push(text);
+            root.children.push(block);
+        }
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN");
+        let index = projection(&bytes).flat_text_index().clone();
+        assert_eq!(index.full_text, "Primo blocco\nSecondo blocco");
+        assert_eq!(index.spans.len(), 2);
+        assert!(index.spans[0].is_block_boundary);
+        assert!(!index.spans[1].is_block_boundary);
+
+        let selection = TextSelection {
+            start: TextPosition { node_idx: index.spans[0].node_idx, byte_offset: 0 },
+            end: TextPosition { node_idx: index.spans[1].node_idx, byte_offset: "Secondo blocco".len() },
+            byte_start: 0,
+            byte_end: index.full_text.len(),
+            highlight_rects: Vec::new(),
+        };
+        assert_eq!(index.copy_selected_text(&selection), index.full_text);
     }
 
     #[test]
