@@ -256,6 +256,7 @@ pub struct RuntimeState {
     signals: Vec<SignalSlot>,
     signal_names: BTreeMap<String, u32>,
     signal_dirty: Vec<DirtyFlag>,
+    signal_nodes: Vec<Vec<usize>>,
     dynamic_patches: DynamicPatchTable,
     legacy_id_map: LegacyIdMap,
     class_state_map: ClassStateMap,
@@ -385,7 +386,7 @@ impl RuntimeState {
                 slot.name = Some(name.clone());
             }
         }
-        let signal_dirty = build_signal_dependencies(&resolved);
+        let (signal_dirty, signal_nodes) = build_signal_dependencies(&resolved);
         let initial_layout = compute_layout_with_overrides(
             &view, &[], &[], constraints,
         )?;
@@ -397,6 +398,7 @@ impl RuntimeState {
             signals: signal_slots,
             signal_names,
             signal_dirty,
+            signal_nodes,
             dynamic_patches: DynamicPatchTable::default(),
             legacy_id_map,
             class_state_map,
@@ -685,13 +687,21 @@ impl RuntimeState {
                     let matching: Vec<ClassStateBinding> = self.class_state_map.bindings.iter()
                         .filter(|binding| binding.class_name == class_name &&
                             (class_signal == Some(binding.signal_index) ||
+                             target.is_some_and(|target| self.signal_nodes
+                                .get(binding.signal_index as usize)
+                                .is_some_and(|nodes| nodes.contains(&target))) ||
                              (binding.legacy_node_id.as_deref() == Some(id.as_str()) && !id.is_empty()) ||
                              (binding.legacy_node_id.is_none() && target.is_none())))
                         .cloned().collect();
 
                     if let Some(target) = target {
-                        let enabled_now = class_signal.and_then(|index| self.signals.get(index as usize))
-                            .map(|slot| slot.signal.current_value != 0.0)
+                        let bound_signal_value = matching.iter().find_map(|binding|
+                            self.signals.get(binding.signal_index as usize)
+                                .filter(|slot| slot.signal.kind == SignalKind::Bool)
+                                .map(|slot| slot.signal.current_value != 0.0));
+                        let enabled_now = bound_signal_value
+                            .or_else(|| class_signal.and_then(|index| self.signals.get(index as usize))
+                                .map(|slot| slot.signal.current_value != 0.0))
                             .or_else(|| self.dynamic_patches.get(target)
                                 .and_then(|patch| patch.classes.get(&class_name)).copied())
                             .unwrap_or_else(|| self.nodes[target].legacy_attributes.iter()
@@ -1110,18 +1120,22 @@ fn build_node_runtime_info(document: &ResolvedDocument) -> Vec<NodeRuntimeInfo> 
     result
 }
 
-fn build_signal_dependencies(document: &ResolvedDocument) -> Vec<DirtyFlag> {
+fn build_signal_dependencies(document: &ResolvedDocument) -> (Vec<DirtyFlag>, Vec<Vec<usize>>) {
     let mut dirty = vec![DirtyFlag::Clean; document.signals.len()];
-    for node in resolved_nodes(document) {
+    let mut signal_nodes = vec![Vec::new(); document.signals.len()];
+    for (node_idx, node) in resolved_nodes(document).into_iter().enumerate() {
         for property in &node.props {
             if let BindingMode::Signal(index) = property.binding {
                 if let Some(slot) = dirty.get_mut(index as usize) {
                     slot.merge(classify_property(property.key));
                 }
+                if let Some(nodes) = signal_nodes.get_mut(index as usize) {
+                    if !nodes.contains(&node_idx) { nodes.push(node_idx); }
+                }
             }
         }
     }
-    dirty
+    (dirty, signal_nodes)
 }
 
 fn classify_property(key: PropertyKey) -> DirtyFlag {
@@ -1430,6 +1444,37 @@ mod tests {
             classes, Constraints::default(),
         ).expect("runtime");
         state.queue_toggle_class("card", "expanded", Some(true));
+        let commit = state.commit_microtask_batch(|_, _| None).expect("commit");
+        assert_eq!(commit.dirty, DirtyFlag::CompositorOnly);
+        assert_eq!(state.signals()[0].value(), RuntimeValue::Bool(true));
+    }
+
+    #[test]
+    fn class_state_without_legacy_id_resolves_through_signal_node_binding() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.props.push(Property {
+            key: PropertyKey::Opacity,
+            value: PropertyValue::F32(1.0),
+            binding: BindingMode::Signal(0),
+        });
+        let document = ResolvedDocument {
+            root,
+            theme: Vec::new(),
+            signals: vec![signal(SignalKind::Bool, 0.0)],
+        };
+        let classes = ClassStateMap {
+            bindings: vec![ClassStateBinding {
+                class_name: "active".into(),
+                signal_index: 0,
+                legacy_node_id: None,
+            }],
+        };
+        let bytes = write_sgbin(&document).expect("SGBIN");
+        let mut state = RuntimeState::new(
+            document, bytes, BTreeMap::new(), BTreeMap::new(), classes,
+            Constraints::default(),
+        ).expect("runtime");
+        state.queue_toggle_class_for_node(0, "active", None).expect("toggle");
         let commit = state.commit_microtask_batch(|_, _| None).expect("commit");
         assert_eq!(commit.dirty, DirtyFlag::CompositorOnly);
         assert_eq!(state.signals()[0].value(), RuntimeValue::Bool(true));
