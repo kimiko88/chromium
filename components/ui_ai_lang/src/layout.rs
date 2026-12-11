@@ -632,8 +632,8 @@ pub(crate) fn compute_layout_nodes(
             continue;
         }
         let (pad_top, pad_right, pad_bottom, pad_left) = padding(node);
-        let children: Vec<&usize> = node.children.iter()
-            .filter(|child| is_displayed(&nodes[**child])).collect();
+        let children: Vec<usize> = node.children.iter().copied()
+            .filter(|child| is_displayed(&nodes[*child])).collect();
         let row = is_row(node);
         let column = is_column(node);
         let is_grid = node.kind == NodeKind::Grid;
