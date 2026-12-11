@@ -137,6 +137,38 @@ bool UiAiDocumentRuntime::BuildAutofillForms(
          uiai::BuildAutofillFormsFromJson(*json, document_url, forms);
 }
 
+std::optional<std::string> UiAiDocumentRuntime::FindTextMatchesJson(
+    const String& query,
+    bool case_sensitive) const {
+  if (!IsActive())
+    return std::nullopt;
+  return bindings_->FindTextMatchesJson(query, case_sensitive);
+}
+
+String UiAiDocumentRuntime::CopySelectedText(float start_x,
+                                             float start_y,
+                                             float end_x,
+                                             float end_y) const {
+  if (!IsActive())
+    return String();
+  return bindings_->CopySelectedText(start_x, start_y, end_x, end_y);
+}
+
+std::optional<std::string>
+UiAiDocumentRuntime::ExtractTranslatableUnitsJson() const {
+  if (!IsActive())
+    return std::nullopt;
+  return bindings_->ExtractTranslatableUnitsJson();
+}
+
+bool UiAiDocumentRuntime::QueueTranslations(
+    base::span<const uint32_t> node_indices,
+    base::span<const String> translated_text) {
+  if (!IsActive())
+    return false;
+  return bindings_->QueueTranslations(node_indices, translated_text);
+}
+
 bool UiAiDocumentRuntime::ApplyAutofillValues(
     base::span<const autofill::FormFieldData::FillData> fill_data) {
   if (!IsActive())
