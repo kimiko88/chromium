@@ -274,10 +274,10 @@ TEST(UiaiDocumentHostTest, AT14MapsHydratedSnapshotForTheNextAppShellFrame) {
     // The first observation starts the stability window; the snapshot is not
     // written until the same scene has remained stable for 150 ms.
     EXPECT_FALSE(first_visit.SnapshotHydratedSceneIfReady(
-        "app-shell-first-visit", "profile-partition", "/app", app_shell,
+        "app-shell-first-visit", "profile-partition", "/app/", app_shell,
         /*now_ms=*/1500, /*scene_fingerprint=*/0x1234));
     ASSERT_TRUE(first_visit.SnapshotHydratedSceneIfReady(
-        "app-shell-first-visit", "profile-partition", "/app", app_shell,
+        "app-shell-first-visit", "profile-partition", "/app/", app_shell,
         /*now_ms=*/1650, /*scene_fingerprint=*/0x1234));
   }
 
@@ -285,7 +285,7 @@ TEST(UiaiDocumentHostTest, AT14MapsHydratedSnapshotForTheNextAppShellFrame) {
   bool mapped = false;
   EXPECT_EQ(next_visit.DecideNavigationWithSnapshot(
                 "app-shell-next-visit", "text/html",
-                "https://example.test", "/app",
+                "https://example.test", "/app?tab=overview",
                 "profile-partition", /*enable_uiai_engine=*/true,
                 /*force_deopt_count=*/0, /*now_ms=*/1700, &mapped),
             uiai::DocumentMode::kSgbinFastPath);
