@@ -44,7 +44,7 @@
     if (sharedFlags && sharedFlags.length > 2) {
       // Word 1 is diagnostic metadata; word 2 is the contractual deopt flag.
       const reasonCode = /attachShadow/.test(reason) ? 1 :
-        /Document\\.(write|writeln|open)/.test(reason) ? 2 : 3;
+        /Document\.(write|writeln|open)/.test(reason) ? 2 : 3;
       sharedFlags[1] = reasonCode;
       sharedFlags[2] = 1;
     } else if (typeof HOST.requestDeopt === "function") {
