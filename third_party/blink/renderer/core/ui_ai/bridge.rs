@@ -38,6 +38,13 @@ mod ffi {
         generation: u64,
     }
 
+    struct RuntimeCdpResult {
+        response_json: String,
+        ops: Vec<u8>,
+        data: Vec<u8>,
+        record_size: u32,
+    }
+
     extern "Rust" {
         type UiAiRuntime;
 
@@ -111,7 +118,7 @@ mod ffi {
             runtime: &mut UiAiRuntime,
             method: &str,
             params_json: &str,
-        ) -> Result<String>;
+        ) -> Result<RuntimeCdpResult>;
         fn runtime_paint_generation(runtime: &UiAiRuntime) -> u64;
         fn runtime_update_viewport(
             runtime: &mut UiAiRuntime,
@@ -562,12 +569,21 @@ fn runtime_handle_cdp_command(
     runtime: &mut UiAiRuntime,
     method: &str,
     params_json: &str,
-) -> Result<String, String> {
+) -> Result<ffi::RuntimeCdpResult, String> {
     let mut projection = ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
         .map_err(error_string)?;
-    projection
+    let response_json = projection
         .handle_cdp_command(method, params_json)
-        .map_err(error_string)
+        .map_err(error_string)?;
+    let paint = projection.overlay_paint_stream();
+    let ops = paint.operation_wire_bytes().to_vec();
+    let data = paint.data_bytes().to_vec();
+    Ok(ffi::RuntimeCdpResult {
+        response_json,
+        ops,
+        data,
+        record_size: if paint.ops.is_empty() { 0 } else { 100 },
+    })
 }
 
 fn runtime_paint_generation(runtime: &UiAiRuntime) -> u64 {
