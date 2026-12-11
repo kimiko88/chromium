@@ -9,6 +9,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
+
+#include "components/autofill/core/common/form_data.h"
+#include "ui/accessibility/ax_tree_update.h"
+#include "url/gurl.h"
 
 #include "base/containers/span.h"
 #include "third_party/blink/renderer/core/core_export.h"
@@ -58,6 +63,13 @@ class CORE_EXPORT UiAiDocumentRuntime final
   bool UpdateViewportConstraints(float width, float height);
   uint64_t PaintGeneration() const;
   std::optional<UiAiPaintFrame> BuildPaintFrame() const;
+  // Materialize the committed scene into Chromium's native consumer types.
+  bool BuildAXTreeUpdate(ui::AXTreeUpdate* update) const;
+  bool BuildAutofillForms(const GURL& document_url,
+                          std::vector<autofill::FormData>* forms) const;
+  bool HandleCdpCommand(const std::string& method,
+                        const std::string& params_json,
+                        std::string* response);
   std::array<uint32_t, 3> ReadSharedFlags() const;
   void ClearDeoptFlag();
 
