@@ -87,6 +87,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   void DispatchSubmit(uint32_t node_idx);
 
   bool RequiresBlinkFallback() const;
+  bool UpdateViewportConstraints(float width, float height);
   uint64_t PaintGeneration() const;
   std::optional<UiAiPaintFrame> BuildPaintFrame() const;
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
