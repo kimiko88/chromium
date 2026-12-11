@@ -416,6 +416,44 @@ TEST(UiaiPaintControllerTest, StrictCompositorReplayRejectsUnresolvedImages) {
       /*require_complete_output=*/true));
 }
 
+TEST(UiaiPaintControllerTest, StrictCompositorReplayRejectsCssShadowPayload) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  const std::vector<uint8_t> data = {
+      '4', 'p', 'x', ' ', '4', 'p', 'x', ' ', '8', 'p', 'x'};
+  AppendOp(&operations, 4, {0, 0, 16, 16}, EmptyValues(),
+           0x00000066, /*resource_id=*/0, /*data_offset=*/0,
+           static_cast<uint32_t>(data.size()));
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  EXPECT_FALSE(controller.Replay(
+      operations, data, surface->getCanvas(),
+      UiaiPaintController::ImageResolver(),
+      /*require_complete_output=*/true));
+}
+
+TEST(UiaiPaintControllerTest, StrictCompositorReplayRejectsUnsupportedTextStyle) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  const std::vector<uint8_t> data = {'t', 'e', 'x', 't'};
+  auto values = EmptyValues();
+  values[0] = 16.0f;
+  values[1] = 400.0f;
+  AppendOp(&operations, 6, {0, 0, 16, 16}, values,
+           0x000000ff, /*resource_id=*/0, /*data_offset=*/0,
+           static_cast<uint32_t>(data.size()));
+  // Text flags outside the explicit start/center/end/justify ABI are not
+  // silently rendered as the default alignment by the strict compositor.
+  operations[2] = 0xff;
+  operations[3] = 0xff;
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  EXPECT_FALSE(controller.Replay(
+      operations, data, surface->getCanvas(),
+      UiaiPaintController::ImageResolver(),
+      /*require_complete_output=*/true));
+}
+
 TEST(UiaiPaintControllerTest, StrictCompositorReplayRejectsBackdropBlur) {
   UiaiPaintController controller;
   std::vector<uint8_t> operations;
