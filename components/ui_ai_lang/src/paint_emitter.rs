@@ -640,6 +640,65 @@ mod tests {
     }
 
     #[test]
+    fn compositor_signal_updates_reuse_layout_and_change_only_layer_ops() {
+        use crate::{EasingFunction, Signal, SignalKind};
+        let mut root = SceneNode::new(NodeKind::Layer);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(60.0)));
+        root.props.push(Property {
+            key: PropertyKey::Opacity,
+            value: PropertyValue::F32(1.0),
+            binding: crate::BindingMode::Signal(0),
+        });
+        root.props.push(Property {
+            key: PropertyKey::TranslateX,
+            value: PropertyValue::F32(0.0),
+            binding: crate::BindingMode::Signal(1),
+        });
+        let document = ResolvedDocument {
+            root,
+            theme: Vec::new(),
+            signals: vec![
+                Signal {
+                    kind: SignalKind::F32,
+                    easing: EasingFunction::Linear,
+                    source_signal: 0,
+                    params: [0.0; 3],
+                    current_value: 1.0,
+                    string_value: None,
+                },
+                Signal {
+                    kind: SignalKind::F32,
+                    easing: EasingFunction::Spring,
+                    source_signal: 1,
+                    params: [180.0, 20.0, 0.0],
+                    current_value: 0.0,
+                    string_value: None,
+                },
+            ],
+        };
+        let bytes = write_sgbin(&document).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let constraints = Constraints::default();
+        let layout = compute_layout(&view, constraints).expect("initial layout");
+        let original_boxes = layout.boxes.clone();
+
+        let mut stream = PaintStream::with_capacity(16, 0);
+        emit_paint_ops_with_signals(&view, &layout, &mut stream, &[
+            (0, 0.25),
+            (1, 32.0),
+        ]).expect("compositor-only emit");
+
+        let layer = stream.ops.iter().find(|op|
+            op.code() == Some(PaintOpCode::PushLayer)).expect("layer op");
+        let transform = stream.ops.iter().find(|op|
+            op.code() == Some(PaintOpCode::PushTransform)).expect("transform op");
+        assert_eq!(layer.values[1], 0.25);
+        assert_eq!(transform.values[12], 32.0);
+        assert_eq!(layout.boxes, original_boxes);
+    }
+
+    #[test]
     fn paint_stream_reuses_allocations_after_clear() {
         let mut stream = PaintStream::with_capacity(8, 64);
         stream.draw_drop_shadow([0.0, 0.0, 20.0, 20.0], 0xff000000, [1.0, 2.0], 4.0, 0.0)
