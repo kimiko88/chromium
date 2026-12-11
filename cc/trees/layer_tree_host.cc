@@ -413,7 +413,20 @@ void LayerTreeHost::BeginMainFrameNotExpectedUntil(base::TimeTicks time) {
 
 void LayerTreeHost::BeginMainFrame(const viz::BeginFrameArgs& args) {
   DCHECK(IsMainThread());
-  client_->BeginMainFrame(args);
+  uiai_frame_handled_ =
+      uiai_begin_main_frame_callback_ &&
+      uiai_begin_main_frame_callback_.Run(args);
+  if (!uiai_frame_handled_)
+    client_->BeginMainFrame(args);
+}
+
+void LayerTreeHost::SetUiAiFrameCallbacks(
+    UiAiBeginMainFrameCallback begin_frame,
+    UiAiUpdateLayerTreeCallback update_layers) {
+  DCHECK(IsMainThread());
+  uiai_begin_main_frame_callback_ = std::move(begin_frame);
+  uiai_update_layer_tree_callback_ = std::move(update_layers);
+  uiai_frame_handled_ = false;
 }
 
 const LayerTreeDebugState& LayerTreeHost::GetDebugState() const {
@@ -422,7 +435,13 @@ const LayerTreeDebugState& LayerTreeHost::GetDebugState() const {
 
 void LayerTreeHost::RequestMainFrameUpdate(bool report_metrics) {
   DCHECK(IsMainThread());
-  client_->UpdateLayerTreeHost();
+  if (uiai_frame_handled_) {
+    uiai_frame_handled_ = false;
+    if (uiai_update_layer_tree_callback_)
+      uiai_update_layer_tree_callback_.Run();
+  } else {
+    client_->UpdateLayerTreeHost();
+  }
   if (report_metrics)
     pending_commit_state()->begin_main_frame_metrics =
         client_->GetBeginMainFrameMetrics();
