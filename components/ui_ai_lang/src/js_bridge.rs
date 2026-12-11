@@ -1335,6 +1335,10 @@ mod tests {
         let mut state = runtime(document, &[], Constraints::default());
         state.dispatch_input_event(1, "a@example.test").expect("input");
         state.dispatch_submit(0).expect("submit");
+        let commit = state.commit_microtask_batch(|_, _| None).expect("commit input value");
+        assert_eq!(commit.dirty, DirtyFlag::CompositorOnly);
+        assert_eq!(commit.changed_nodes, vec![1]);
+        assert_eq!(state.dynamic_patches().get(1).unwrap().value.as_deref(), Some("a@example.test"));
         let json = state.drain_events_json();
         assert!(json.contains(r#""type":"input","nodeIdx":1,"id":"email","action":null,"name":"email","value":"a@example.test""#));
         assert!(json.contains(r#""type":"submit","nodeIdx":0,"id":"form""#));
