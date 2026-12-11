@@ -225,7 +225,8 @@ bool UiAiV8Bindings::CommitBeforeFrame() {
   }
 
   if (result.dirty_flag != 0 && frame_invalidation_) {
-    frame_invalidation_.Run(result.dirty_flag, result.layout_generation);
+    frame_invalidation_.Run(result.dirty_flag, result.layout_generation,
+                            String::FromUtf8(FromRustString(result.scene_updates_json)));
   }
 
   if (!result.events_json.empty() && !event_batch_callback_.IsEmpty()) {
