@@ -67,6 +67,17 @@ class CORE_EXPORT UiAiDocumentRuntime final
   bool BuildAXTreeUpdate(ui::AXTreeUpdate* update) const;
   bool BuildAutofillForms(const GURL& document_url,
                           std::vector<autofill::FormData>* forms) const;
+  // Native Find-in-page and text selection use the same FlatTextIndex.
+  std::optional<std::string> FindTextMatchesJson(
+      const String& query,
+      bool case_sensitive) const;
+  String CopySelectedText(float start_x,
+                          float start_y,
+                          float end_x,
+                          float end_y) const;
+  std::optional<std::string> ExtractTranslatableUnitsJson() const;
+  bool QueueTranslations(base::span<const uint32_t> node_indices,
+                         base::span<const String> translated_text);
   // Receives Autofill's renderer-local field IDs (node_idx + 1), writes
   // values through the JS bridge and schedules one lifecycle commit.
   bool ApplyAutofillValues(
