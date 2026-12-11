@@ -133,6 +133,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   bool is_legacy_page_ = false;
   bool commit_scheduled_ = false;
   bool frame_commit_task_enqueued_ = false;
+  bool deopt_requested_ = false;
   WeakPersistent<LocalFrameView> frame_view_;
   base::WeakPtrFactory<UiAiV8Bindings> weak_factory_{this};
 };
