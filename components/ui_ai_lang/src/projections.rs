@@ -83,6 +83,19 @@ impl ProjectionRect {
             self.y + self.height,
         ]
     }
+
+    fn inset(self, insets: BoxInsets) -> Self {
+        let left = insets.left.min(self.width);
+        let right = insets.right.min((self.width - left).max(0.0));
+        let top = insets.top.min(self.height);
+        let bottom = insets.bottom.min((self.height - top).max(0.0));
+        Self {
+            x: self.x + left,
+            y: self.y + top,
+            width: (self.width - left - right).max(0.0),
+            height: (self.height - top - bottom).max(0.0),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -116,6 +129,72 @@ impl From<PaintError> for ProjectionError {
     fn from(value: PaintError) -> Self {
         Self::Paint(format!("{value:?}"))
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct BoxInsets {
+    top: f32,
+    right: f32,
+    bottom: f32,
+    left: f32,
+}
+
+fn parse_css_length(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let numeric = value.strip_suffix("px").unwrap_or(value);
+    let parsed = numeric.trim().parse::<f32>().ok()?;
+    (parsed.is_finite() && parsed >= 0.0).then_some(parsed)
+}
+
+fn padding_insets(node: &ProjectedNode) -> BoxInsets {
+    let Some(property) = node.property(PropertyKey::Pad) else {
+        return BoxInsets::default();
+    };
+    match &property.value {
+        PropertyValue::F32(value) => {
+            let value = value.max(0.0);
+            BoxInsets { top: value, right: value, bottom: value, left: value }
+        }
+        PropertyValue::DimPair(vertical, horizontal) => BoxInsets {
+            top: vertical.max(0.0),
+            right: horizontal.max(0.0),
+            bottom: vertical.max(0.0),
+            left: horizontal.max(0.0),
+        },
+        PropertyValue::String(value) => {
+            let lengths = value.split_whitespace()
+                .filter_map(parse_css_length)
+                .collect::<Vec<_>>();
+            match lengths.as_slice() {
+                [all] => BoxInsets { top: *all, right: *all, bottom: *all, left: *all },
+                [vertical, horizontal] => BoxInsets {
+                    top: *vertical, right: *horizontal, bottom: *vertical, left: *horizontal,
+                },
+                [top, horizontal, bottom] => BoxInsets {
+                    top: *top, right: *horizontal, bottom: *bottom, left: *horizontal,
+                },
+                [top, right, bottom, left] => BoxInsets {
+                    top: *top, right: *right, bottom: *bottom, left: *left,
+                },
+                _ => BoxInsets::default(),
+            }
+        }
+        _ => BoxInsets::default(),
+    }
+}
+
+fn border_insets(node: &ProjectedNode) -> BoxInsets {
+    let Some(property) = node.property(PropertyKey::Border) else {
+        return BoxInsets::default();
+    };
+    let width = match &property.value {
+        PropertyValue::F32(value) => Some(*value),
+        PropertyValue::String(value) => value.split_whitespace().find_map(parse_css_length),
+        _ => None,
+    }
+    .filter(|value| value.is_finite() && *value >= 0.0)
+    .unwrap_or(0.0);
+    BoxInsets { top: width, right: width, bottom: width, left: width }
 }
 
 #[derive(Clone, Debug)]
@@ -717,15 +796,20 @@ impl ProjectionSnapshot {
             "DOM.getBoxModel" => {
                 let node_id = json_u32(params_json, "nodeId").ok_or(CdpError::InvalidParams)?;
                 let node = self.node_from_cdp_id(node_id)?;
-                let quad = node.absolute_bounds.quad();
+                let border_box = node.absolute_bounds;
+                let padding_box = border_box.inset(border_insets(node));
+                let content_box = padding_box.inset(padding_insets(node));
+                let content_quad = content_box.quad();
+                let padding_quad = padding_box.quad();
+                let border_quad = border_box.quad();
                 Ok(format!(
                     "{{\"model\":{{\"content\":{},\"padding\":{},\"border\":{},\"margin\":{},\"width\":{},\"height\":{}}}}}",
-                    json_f32_array(&quad),
-                    json_f32_array(&quad),
-                    json_f32_array(&quad),
+                    json_f32_array(&content_quad),
+                    json_f32_array(&padding_quad),
+                    json_f32_array(&border_quad),
                     json_f32_array(&[0.0; 8]),
-                    node.absolute_bounds.width,
-                    node.absolute_bounds.height
+                    border_box.width,
+                    border_box.height
                 ))
             }
             "CSS.getComputedStyleForNode" => {
@@ -2186,6 +2270,26 @@ mod tests {
         let response = projection.handle_cdp_command("DOM.getBoxModel", "{\"nodeId\":2}").expect("box model");
         assert!(response.contains(&format!("\"width\":{}", rect.width)));
         assert!(response.contains(&format!("\"height\":{}", rect.height)));
+    }
+
+    #[test]
+    fn cdp_box_model_derives_content_padding_and_border_quads() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(60.0)));
+        root.set_property(Property::literal(PropertyKey::Pad, PropertyValue::DimPair(5.0, 10.0)));
+        root.set_property(Property::literal(
+            PropertyKey::Border,
+            PropertyValue::String("2px solid #000000".into()),
+        ));
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN");
+        let mut projection = projection(&bytes);
+        let response = projection
+            .handle_cdp_command("DOM.getBoxModel", "{\"nodeId\":1}")
+            .expect("box model");
+        assert!(response.contains("\"content\":[12,7,88,7,88,53,12,53]"), "{response}");
+        assert!(response.contains("\"padding\":[2,2,98,2,98,58,2,58]"), "{response}");
+        assert!(response.contains("\"border\":[0,0,100,0,100,60,0,60]"), "{response}");
     }
 
     #[test]
