@@ -1994,6 +1994,94 @@ mod tests {
     }
 
     #[test]
+    fn ax_projection_maps_the_complete_required_role_set() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        for (tag, expected) in [
+            ("main", AXRole::Main),
+            ("nav", AXRole::Navigation),
+            ("article", AXRole::Article),
+            ("h1", AXRole::Heading),
+            ("h2", AXRole::Heading),
+            ("h3", AXRole::Heading),
+            ("h4", AXRole::Heading),
+        ] {
+            let mut node = SceneNode::new(NodeKind::Col);
+            node.set_property(Property::literal(
+                PropertyKey::LegacyAttribute,
+                PropertyValue::String(format!("tagName={tag}")),
+            ));
+            node.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+            node.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+            // Keep the expected role in the test table below; the semantic
+            // mapping is derived from tagName, not this helper metadata.
+            let _ = expected;
+            root.children.push(node);
+        }
+
+        let mut button = SceneNode::new(NodeKind::Button);
+        button.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(80.0)));
+        button.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(28.0)));
+        root.children.push(button);
+
+        let mut text_input = SceneNode::new(NodeKind::Input);
+        text_input.set_property(Property::literal(PropertyKey::InputKind, PropertyValue::String("text".into())));
+        text_input.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(120.0)));
+        text_input.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(30.0)));
+        root.children.push(text_input);
+
+        let mut checkbox = SceneNode::new(NodeKind::Input);
+        checkbox.set_property(Property::literal(PropertyKey::InputKind, PropertyValue::String("checkbox".into())));
+        checkbox.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(20.0)));
+        checkbox.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+        root.children.push(checkbox);
+
+        let mut image = SceneNode::new(NodeKind::Image).with_payload("/img.png");
+        image.set_property(Property::literal(PropertyKey::Alt, PropertyValue::String("Alt".into())));
+        image.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(40.0)));
+        image.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(40.0)));
+        root.children.push(image);
+
+        let mut link = SceneNode::new(NodeKind::Link);
+        link.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(60.0)));
+        link.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+        root.children.push(link);
+
+        let mut form = SceneNode::new(NodeKind::Form);
+        form.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(160.0)));
+        form.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(80.0)));
+        root.children.push(form);
+
+        let mut spacer = SceneNode::new(NodeKind::Spacer);
+        spacer.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(8.0)));
+        spacer.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(8.0)));
+        root.children.push(spacer);
+
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN");
+        let tree = projection(&bytes).build_ax_tree_update();
+        tree.validate().expect("AX tree");
+        let roles = tree.nodes.iter().map(|node| node.role).collect::<Vec<_>>();
+        for required in [
+            AXRole::Main,
+            AXRole::Navigation,
+            AXRole::Article,
+            AXRole::Button,
+            AXRole::TextField,
+            AXRole::CheckBox,
+            AXRole::Image,
+            AXRole::Link,
+            AXRole::Form,
+        ] {
+            assert!(roles.contains(&required), "missing AX role {required:?}");
+        }
+        let heading_levels = tree.nodes.iter()
+            .filter(|node| node.role == AXRole::Heading)
+            .filter_map(|node| node.hierarchical_level)
+            .collect::<Vec<_>>();
+        assert_eq!(heading_levels, vec![1, 2, 3, 4]);
+        assert_eq!(tree.nodes.iter().filter(|node| node.role == AXRole::GenericContainer && node.name == "spacer").count(), 0);
+    }
+
+    #[test]
     fn form_autofill_projection_extracts_required_named_inputs() {
         let mut root = SceneNode::new(NodeKind::Col);
         let mut form = SceneNode::new(NodeKind::Form);
@@ -2073,20 +2161,28 @@ mod tests {
         let mut root = SceneNode::new(NodeKind::Input);
         root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(120.0)));
         root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(32.0)));
-        root.set_property(Property::literal(PropertyKey::Condition, PropertyValue::String("0:checked".into())));
+        root.set_property(Property::literal(PropertyKey::Disabled, PropertyValue::F32(1.0)));
+        root.set_property(Property::literal(PropertyKey::Condition, PropertyValue::String("0:focus".into())));
+        root.set_property(Property::literal(PropertyKey::Condition, PropertyValue::String("1:checked".into())));
+        root.set_property(Property::literal(PropertyKey::Condition, PropertyValue::String("2:invalid".into())));
         let mut doc = ResolvedDocument::new(root);
-        doc.signals.push(Signal {
-            kind: SignalKind::Bool,
-            easing: crate::EasingFunction::Linear,
-            source_signal: 0,
-            params: [0.0; 3],
-            current_value: 1.0,
-            string_value: None,
-        });
+        for index in 0..3 {
+            doc.signals.push(Signal {
+                kind: SignalKind::Bool,
+                easing: crate::EasingFunction::Linear,
+                source_signal: index,
+                params: [0.0; 3],
+                current_value: 1.0,
+                string_value: None,
+            });
+        }
         let bytes = write_sgbin(&doc).expect("SGBIN");
         let tree = projection(&bytes).build_ax_tree_update();
         let input = tree.nodes.iter().find(|node| node.role == AXRole::TextField).expect("input");
+        assert!(input.disabled);
+        assert!(input.focused);
         assert!(input.checked);
+        assert!(input.invalid);
     }
 
     #[test]
