@@ -45,11 +45,6 @@ mod ffi {
         record_size: u32,
     }
 
-    struct AutofillValue {
-        node_idx: u32,
-        value: String,
-    }
-
     extern "Rust" {
         type UiAiRuntime;
 
@@ -73,7 +68,9 @@ mod ffi {
         ) -> bool;
         fn runtime_apply_autofill(
             runtime: &mut UiAiRuntime,
-            patches: &[AutofillValue],
+            node_indices: &[u32],
+            values_utf8: &str,
+            byte_offsets: &[u32],
         ) -> Result<()>;
         fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> String;
         fn runtime_signal_set(runtime: &mut UiAiRuntime, name: &str, value: &str) -> Result<()>;
@@ -582,16 +579,31 @@ fn runtime_validate_autofill_targets(
 
 fn runtime_apply_autofill(
     runtime: &mut UiAiRuntime,
-    patches: &[ffi::AutofillValue],
+    node_indices: &[u32],
+    values_utf8: &str,
+    byte_offsets: &[u32],
 ) -> Result<(), String> {
-    let owned = patches
-        .iter()
-        .map(|patch| (patch.node_idx, patch.value.clone()))
-        .collect::<Vec<_>>();
-    // Queue the complete, prevalidated batch. The C++ frame scheduler commits
-    // it once, so the resulting value patches and input events are delivered
-    // together through the normal FrameInvalidationCallback.
-    ui_ai_lang::projections::queue_autofill_values(&mut runtime.state, &owned)
+    if byte_offsets.len() != node_indices.len().saturating_add(1)
+        || byte_offsets.first().copied() != Some(0)
+        || byte_offsets.last().copied() != Some(values_utf8.len() as u32)
+    {
+        return Err("Autofill UTF-8 offset table is invalid".to_owned());
+    }
+    let mut patches = Vec::with_capacity(node_indices.len());
+    for (index, node_idx) in node_indices.iter().copied().enumerate() {
+        let start = byte_offsets[index] as usize;
+        let end = byte_offsets[index + 1] as usize;
+        if start > end
+            || !values_utf8.is_char_boundary(start)
+            || !values_utf8.is_char_boundary(end)
+        {
+            return Err("Autofill UTF-8 offsets split a scalar value".to_owned());
+        }
+        patches.push((node_idx, values_utf8[start..end].to_owned()));
+    }
+    // Queue only after the entire packed buffer and all UTF-8 boundaries have
+    // been validated. CommitBeforeFrame performs one atomic runtime batch.
+    ui_ai_lang::projections::queue_autofill_values(&mut runtime.state, &patches)
         .map_err(error_string)
 }
 
