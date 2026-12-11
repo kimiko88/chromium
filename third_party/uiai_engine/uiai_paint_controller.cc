@@ -303,7 +303,6 @@ bool UiaiPaintController::Replay(
         } else {
           canvas->clipRect(bounds);
         }
-        ++save_depth;
         break;
       }
       case 14: {  // BackdropBlur requires a compositor render surface.
