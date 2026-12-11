@@ -117,6 +117,24 @@ mod ffi {
         fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<RuntimeFrameResult>;
         fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<RuntimePaintFrame>;
         fn runtime_ax_tree_json(runtime: &UiAiRuntime) -> Result<String>;
+        fn runtime_find_text(
+            runtime: &UiAiRuntime,
+            query: &str,
+            case_sensitive: bool,
+        ) -> Result<String>;
+        fn runtime_copy_selection(
+            runtime: &UiAiRuntime,
+            start_x: f32,
+            start_y: f32,
+            end_x: f32,
+            end_y: f32,
+        ) -> String;
+        fn runtime_translatable_units_json(runtime: &UiAiRuntime) -> Result<String>;
+        fn runtime_apply_translations(
+            runtime: &mut UiAiRuntime,
+            node_indices: &[u32],
+            translated_text: &[String],
+        ) -> Result<()>;
         fn runtime_autofill_forms_json(runtime: &UiAiRuntime) -> Result<String>;
         fn runtime_handle_cdp_command(
             runtime: &mut UiAiRuntime,
@@ -560,6 +578,72 @@ fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<ffi::RuntimePaintFrame, S
         content_height: root.height,
         generation: runtime.state.paint_generation(),
     })
+}
+
+fn runtime_find_text(
+    runtime: &UiAiRuntime,
+    query: &str,
+    case_sensitive: bool,
+) -> Result<String, String> {
+    let projection = ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
+        .map_err(error_string)?;
+    Ok(projection.find_matches_json(query, case_sensitive))
+}
+
+fn runtime_copy_selection(
+    runtime: &UiAiRuntime,
+    start_x: f32,
+    start_y: f32,
+    end_x: f32,
+    end_y: f32,
+) -> String {
+    if ![start_x, start_y, end_x, end_y].iter().all(|value| value.is_finite()) {
+        return String::new();
+    }
+    let Ok(projection) =
+        ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
+    else {
+        return String::new();
+    };
+    projection
+        .copy_selected_text_at((start_x, start_y), (end_x, end_y))
+        .unwrap_or_default()
+}
+
+fn runtime_translatable_units_json(runtime: &UiAiRuntime) -> Result<String, String> {
+    let projection = ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
+        .map_err(error_string)?;
+    Ok(projection.extract_translatable_units_json())
+}
+
+fn runtime_apply_translations(
+    runtime: &mut UiAiRuntime,
+    node_indices: &[u32],
+    translated_text: &[String],
+) -> Result<(), String> {
+    if node_indices.len() != translated_text.len() {
+        return Err("translation node/text arrays have different lengths".to_owned());
+    }
+    let patches = node_indices
+        .iter()
+        .copied()
+        .zip(translated_text.iter().cloned())
+        .collect::<Vec<_>>();
+    let mut projection =
+        ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
+            .map_err(error_string)?;
+    projection
+        .apply_translations_to_runtime(&mut runtime.state, &patches)
+        .map_err(error_string)?;
+
+    // Translation can change intrinsic text size. Require current metrics
+    // from Blink's text shaper before committing the microtask batch.
+    let metrics = runtime.text_metrics.clone();
+    runtime
+        .state
+        .commit_microtask_batch(|node_idx, _text| metrics.get(&node_idx).copied())
+        .map(|_| ())
+        .map_err(error_string)
 }
 
 fn runtime_ax_tree_json(runtime: &UiAiRuntime) -> Result<String, String> {
