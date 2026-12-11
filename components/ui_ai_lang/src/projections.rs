@@ -2244,6 +2244,27 @@ mod tests {
     }
 
     #[test]
+    fn ax_tree_flattens_a_spacer_root_without_missing_child_ids() {
+        let mut root = SceneNode::new(NodeKind::Spacer);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(120.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(80.0)));
+        let mut button = SceneNode::new(NodeKind::Button);
+        button.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+        button.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(40.0)));
+        button.set_property(Property::literal(
+            PropertyKey::Action,
+            PropertyValue::String("submit".into()),
+        ));
+        button.children.push(SceneNode::new(NodeKind::Text).with_payload("Continue"));
+        root.children.push(button);
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("SGBIN");
+        let tree = projection(&bytes).build_ax_tree_update();
+        tree.validate().expect("spacer-root AX tree");
+        assert!(tree.nodes.iter().any(|node| node.role == AXRole::Button));
+        assert!(tree.nodes.iter().all(|node| node.id == SYNTHETIC_AX_ROOT_ID || node.role != AXRole::GenericContainer));
+    }
+
+    #[test]
     fn form_autofill_projection_extracts_required_named_inputs() {
         let mut root = SceneNode::new(NodeKind::Col);
         let mut form = SceneNode::new(NodeKind::Form);
