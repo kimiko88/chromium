@@ -869,6 +869,55 @@ mod tests {
     }
 
     #[test]
+    fn rejects_controls_and_images_without_complete_native_paint_support() {
+        for kind in [NodeKind::Input, NodeKind::Image] {
+            let bytes = write_sgbin(&ResolvedDocument::new(SceneNode::new(kind)))
+                .expect("write scene");
+            let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+            let layout = compute_layout(&view, Constraints::default()).expect("layout");
+            let mut stream = PaintStream::default();
+            assert!(matches!(
+                emit_paint_ops(&view, &layout, &mut stream),
+                Err(PaintError::UnsupportedPaintFeature(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_border_styles_not_yet_emitted_to_paint_ops() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(60.0)));
+        root.set_property(Property::literal(
+            PropertyKey::Border, PropertyValue::String("1px solid #000000".into()),
+        ));
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let layout = compute_layout(&view, Constraints::default()).expect("layout");
+        let mut stream = PaintStream::default();
+        assert!(matches!(
+            emit_paint_ops(&view, &layout, &mut stream),
+            Err(PaintError::UnsupportedPaintFeature(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_non_zero_z_order_until_sibling_sorting_exists() {
+        let mut root = SceneNode::new(NodeKind::Layer);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(60.0)));
+        root.set_property(Property::literal(PropertyKey::Z, PropertyValue::F32(1.0)));
+        let bytes = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let layout = compute_layout(&view, Constraints::default()).expect("layout");
+        let mut stream = PaintStream::default();
+        assert!(matches!(
+            emit_paint_ops(&view, &layout, &mut stream),
+            Err(PaintError::UnsupportedPaintFeature(_))
+        ));
+    }
+
+    #[test]
     fn standalone_drop_shadow_is_valid_without_a_scene_node_index() {
         let mut stream = PaintStream::with_capacity(1, 0);
         stream.draw_drop_shadow(
