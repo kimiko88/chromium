@@ -521,6 +521,7 @@ blink_core_sources("font_resource") {
 
   deps = [
     ":buildflags",
+    ":ui_ai_blink_ffi",
     ":font_resource_header",
     "//services/network/public/cpp",
     "//third_party/blink/public/common",
