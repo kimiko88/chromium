@@ -247,14 +247,15 @@ bool UiAiV8Bindings::CommitBeforeFrame() {
     // Dirty flag value 3 is reserved by the Blink adapter for speculative
     // deoptimization. No UI-AI layout or paint is performed for this frame.
     deopt_requested_ = true;
+    const std::string reason =
+        shared_flags[1] == 1 ? "Element.attachShadow" :
+        shared_flags[1] == 2 ? "Document.write/open" :
+        shared_flags[1] == 3 ? "Element.innerHTML/insertAdjacentHTML" :
+        "unsupported DOM mutation";
     if (frame_invalidation_) {
-      const String detail = String::FromUtf8(
-          shared_flags[1] == 1 ? "Element.attachShadow" :
-          shared_flags[1] == 2 ? "Document.write/open" :
-          shared_flags[1] == 3 ? "Element.innerHTML" :
-          "unsupported DOM mutation");
-      frame_invalidation_.Run(/*dirty_flag=*/3, /*layout_generation=*/0,
-                              detail);
+      frame_invalidation_.Run(
+          /*dirty_flag=*/3, /*layout_generation=*/0,
+          String::FromUtf8(CapturePreservedStateJson(reason)));
     }
     return true;
   }
@@ -416,6 +417,30 @@ void UiAiV8Bindings::SetReturnJson(
     const v8::FunctionCallbackInfo<v8::Value>& info,
     const std::string& json) const {
   info.GetReturnValue().Set(ParseJson(json));
+}
+
+std::string UiAiV8Bindings::CapturePreservedStateJson(
+    const std::string& reason) const {
+  if (!script_state_ || script_state_->ContextIsEmpty())
+    return "{}";
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  v8::Local<v8::Context> context = script_state_->GetContext();
+  v8::Local<v8::Value> capture;
+  if (!context->Global()
+           ->Get(context, V8AtomicString(isolate, "__uiaiCapturePreservedState"))
+           .ToLocal(&capture) ||
+      !capture->IsFunction()) {
+    return "{}";
+  }
+  v8::Local<v8::Value> argv[] = {
+      V8String(isolate, String::FromUtf8(reason))};
+  v8::Local<v8::Value> result;
+  if (!capture.As<v8::Function>()
+           ->Call(context, context->Global(), 1, argv)
+           .ToLocal(&result)) {
+    return "{}";
+  }
+  return ToUtf8(result);
 }
 
 void UiAiV8Bindings::QueueText(uint32_t node_idx, const String& value) {
