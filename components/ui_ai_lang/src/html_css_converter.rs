@@ -1137,7 +1137,7 @@ fn convert_node(
         binding: BindingMode::Literal,
     });
     for (name, value) in &legacy.attributes {
-        if name.starts_with("data-") || matches!(name.as_str(), "name" | "value" | "class") {
+        if name.starts_with("data-") || matches!(name.as_str(), "name" | "value" | "class" | "autocomplete") {
             node.props.push(Property {
                 key: PropertyKey::LegacyAttribute,
                 value: PropertyValue::String(format!("{name}={value}")),
