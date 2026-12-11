@@ -6,7 +6,7 @@
 
 //! LL(1) UI-AI scene graph parser and type checker. Unknown constructs fail.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::{
     BindingMode, EasingFunction, NodeKind, Property, PropertyKey, PropertyValue,
@@ -270,7 +270,8 @@ impl Parser {
             TokenKind::Ident(s) if matches!(self.current().kind,TokenKind::LParen)=>{
                 self.advance();let mut args=Vec::new();
                 while !matches!(self.current().kind,TokenKind::RParen|TokenKind::Eof){
-                    args.push(self.value_string(self.value()?));
+                    let value = self.value()?;
+                    args.push(self.value_string(value));
                     if matches!(self.current().kind,TokenKind::Comma){self.advance();}
                     else if !matches!(self.current().kind,TokenKind::RParen){return self.fail("expected ',' or ')'");}
                 }
@@ -307,7 +308,7 @@ impl Parser {
             _=>self.fail("unexpected token in property value"),
         }
     }
-    fn property(&mut self)->Result<(String,Property),ParseError>{
+    fn property(&mut self)->Result<Property,ParseError>{
         let name=self.ident()?;
         self.punct(TokenKind::Colon,"':'")?;
         let key=property_key(&name).ok_or_else(||ParseError{
@@ -323,7 +324,7 @@ impl Parser {
                 SignalKind::Bool|SignalKind::F32=>PropertyValue::F32(s.current_value),
                 SignalKind::String=>PropertyValue::String(s.string_value.clone().unwrap_or_default()),
             };
-            return Ok((name,Property{key,value,binding:BindingMode::Signal(index)}));
+            return Ok(Property{key,value,binding:BindingMode::Signal(index)});
         }
         let mut value=self.value()?;
         // A two-item length tuple is the DimPair representation for padding,
@@ -335,7 +336,7 @@ impl Parser {
             }
         }
         let binding=if matches!(value,PropertyValue::TokenRef(_)){BindingMode::Token}else{BindingMode::Literal};
-        Ok((name,Property{key,value,binding}))
+        Ok(Property{key,value,binding})
     }
     fn properties(&mut self,end:TokenKind)->Result<Vec<Property>,ParseError>{
         let mut result=Vec::new();
@@ -576,7 +577,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
         } else { match p.key{
             PropertyKey::Opacity=>matches!(&p.value,PropertyValue::F32(v) if (0.0..=1.0).contains(v)),
             PropertyKey::Grow|PropertyKey::Shrink|PropertyKey::Scale|PropertyKey::SpacerMin=>matches!(&p.value,PropertyValue::F32(v) if v.is_finite()&&*v>=0.0),
-            PropertyKey::Width|PropertyKey::Height|PropertyKey::MinWidth|PropertyKey::MaxWidth|PropertyKey::MinHeight|PropertyKey::MaxHeight|PropertyKey::SpacerMin|
+            PropertyKey::Width|PropertyKey::Height|PropertyKey::MinWidth|PropertyKey::MaxWidth|PropertyKey::MinHeight|PropertyKey::MaxHeight|
             PropertyKey::Gap|PropertyKey::ColumnGap|PropertyKey::RowGap|PropertyKey::Radius|PropertyKey::FontSize|PropertyKey::Z|
             PropertyKey::TranslateX|PropertyKey::TranslateY|PropertyKey::Rotate|PropertyKey::IntrinsicWidth|PropertyKey::IntrinsicHeight|
             PropertyKey::OffsetX|PropertyKey::OffsetY|PropertyKey::BackdropBlur|PropertyKey::SvgWidth|PropertyKey::SvgHeight|
@@ -615,7 +616,6 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             PropertyKey::InputKind=>string_value.is_some_and(|v|["text","email","password","number","checkbox"].contains(&v)),
             PropertyKey::FormMethod=>string_value.is_some_and(|v|["get","post"].contains(&v)),
             PropertyKey::Blend=>string_value.is_some_and(|v|["normal","multiply","screen"].contains(&v)),
-            PropertyKey::Display=>string_value.is_some_and(|v|["none","block","row","col","flex","grid"].contains(&v)),
             PropertyKey::Display=>string_value.is_some_and(|v|["none","block","row","col","flex","grid"].contains(&v)),
             PropertyKey::Role=>string_value.is_some_and(|v|["main","nav","header","footer","section","article","aside","list","item"].contains(&v)),
             _=>true,

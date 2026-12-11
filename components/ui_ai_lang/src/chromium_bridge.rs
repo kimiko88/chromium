@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::html_css_converter::{ConversionReport, IssueSeverity};
+use crate::html_css_converter::ConversionReport;
 use crate::hybrid_scene::{HybridError, HybridScene};
 use crate::sgbin::{SceneGraphView, SgbinParseError};
 use crate::sgbin_writer::{write_sgbin, SgbinWriteError};
@@ -467,6 +467,7 @@ pub fn snapshot_hydrated_scene(scene: &HybridScene<'_>) -> Result<Vec<u8>, Snaps
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::html_css_converter::IssueSeverity;
     use crate::hybrid_scene::{compute_layout_hybrid, PatchAction};
     use crate::sgbin_writer::write_sgbin;
     use crate::{NodeKind, ResolvedDocument, SceneNode};
@@ -476,7 +477,6 @@ mod tests {
             issues: if force_deopt {
                 vec![crate::html_css_converter::ConversionIssue {
                     selector: "div.float".into(),
-                    legacy_node_id: Some("card".into()),
                     severity: IssueSeverity::ForceDeopt,
                     reason: "float".into(),
                 }]

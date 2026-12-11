@@ -402,6 +402,7 @@ pub(crate) fn escape_string(value: &str) -> String {
 pub enum DocumentError {
     DuplicateOrEmptyId(String), TooManyProperties(usize), NonFiniteProperty(PropertyKey),
     InvalidSignalIndex(u32), InvalidSignalValue, NonFiniteSignal,
+    InvalidThemeToken(u32), InvalidBinding(PropertyKey),
     InvalidThemeName, DuplicateThemeName(String), NonFiniteThemeValue, NestedThemeToken,
     ReservedProperty(PropertyKey),
 }

@@ -449,11 +449,11 @@ impl<'a> HybridScene<'a> {
                             let signal = self.overlay_signals.get(index as usize)
                                 .ok_or(HybridError::InvalidSignalIndex(index))?;
                             match signal.kind {
-                                1 => {
+                                crate::SignalKind::Bool => {
                                     if signal.current_value == 0.0 { continue; }
                                     self.overlay_layout_value(&property.value)?
                                 }
-                                2 => Some(LayoutValue::Number(signal.current_value)),
+                                crate::SignalKind::F32 => Some(LayoutValue::Number(signal.current_value)),
                                 _ => return Err(HybridError::InvalidSignalKind),
                             }
                         }

@@ -15,7 +15,7 @@ use crate::html_css_converter::{
     LegacyNode, LegacyNodeType, MatchedDeclaration, Specificity, StyleOrigin,
     StylesheetIndex, UnsupportedConstruct,
 };
-use crate::{ConvertedPage, ConverterError};
+use crate::html_css_converter::{ConvertedPage, ConverterError};
 
 const HEADER_BYTES: usize = 20;
 const FLAG_COMPUTED_STYLE_ONLY: u32 = 1 << 0;

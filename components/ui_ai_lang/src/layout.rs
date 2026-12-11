@@ -12,7 +12,7 @@
 //! by Blink; this module never guesses glyph metrics.
 
 use crate::sgbin::{PropertyValueView, SceneGraphView};
-use crate::{NodeKind, PropertyKey};
+use crate::{NodeKind, PropertyKey, PropertyValue};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Constraints {

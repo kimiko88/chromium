@@ -1805,7 +1805,7 @@ mod tests {
             PropertyKey::Background,
             PropertyValue::Rgba(0xff0000ff),
         ).expect("queue property");
-        state.commit_microtask_batch(|_| None).expect("commit");
+        state.commit_microtask_batch(|_, _| None).expect("commit");
 
         let stream = state.emit_paint_stream().expect("effective paint stream");
         assert!(stream.ops.iter().any(|op|
@@ -1918,7 +1918,7 @@ mod tests {
         button.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(20.0)));
         button.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
         root.children.push(button);
-        let mut state = runtime(ResolvedDocument::new(root), &[], Constraints::default());
+        let state = runtime(ResolvedDocument::new(root), &[], Constraints::default());
         assert_eq!(state.dispatch_pointer_event(5.0, 5.0, PointerEventKind::Click), Some(1));
         let events = state.drain_events();
         assert_eq!(events.len(), 1);

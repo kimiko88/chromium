@@ -132,7 +132,7 @@ pub struct PropertyView<'a> {
     pub value: PropertyValueView<'a>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SignalView {
+pub struct SignalView<'a> {
     pub kind: u8,
     pub easing: u8,
     pub source_signal: u32,
@@ -157,7 +157,7 @@ pub struct SceneGraphView<'a> {
     bytes: &'a [u8],
     nodes: Vec<NodeView<'a>>,
     properties: Vec<PropertyView<'a>>,
-    signals: Vec<SignalView>,
+    signals: Vec<SignalView<'a>>,
     strings: Vec<&'a str>,
     theme_values: HashMap<u32, PropertyValueView<'a>>,
 }
@@ -461,7 +461,7 @@ impl<'a> SceneGraphView<'a> {
             } else { None }
         })
     }
-    pub fn signals(&self) -> &[SignalView] { &self.signals }
+    pub fn signals(&self) -> &[SignalView<'a>] { &self.signals }
     pub fn strings(&self) -> &[&'a str] { &self.strings }
 
     /// Resolve a TokenRef payload (which is a StringPool index) to its typed value.

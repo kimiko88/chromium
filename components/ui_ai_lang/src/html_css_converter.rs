@@ -473,7 +473,6 @@ fn css_property(name: &str, value: &str) -> Option<(PropertyKey, PropertyValue)>
         "box-shadow" => (PropertyKey::Shadow, PropertyValue::String(value.to_owned())),
         "grid-template-columns" => (PropertyKey::GridColumns, PropertyValue::String(value.to_owned())),
         "grid-template-rows" => (PropertyKey::GridRows, PropertyValue::String(value.to_owned())),
-        "object-fit" => (PropertyKey::Fit, PropertyValue::String(value.to_owned())),
         "fill" => (PropertyKey::Background, PropertyValue::Rgba(parse_color(value)?)),
         "stroke" => (PropertyKey::Color, PropertyValue::Rgba(parse_color(value)?)),
         "padding" => {
@@ -1335,7 +1334,7 @@ fn report_unsupported(index: &StylesheetIndex, ctx: &mut ConversionContext<'_>) 
 
 fn finalize(
     root: SceneNode,
-    mut context: ConversionContext<'_>,
+    context: ConversionContext<'_>,
 ) -> Result<ConvertedPage, ConverterError> {
     let mut resolved = ResolvedDocument {
         root, theme: context.theme, signals: context.signals,
@@ -1503,7 +1502,8 @@ mod tests {
         let inherited = InheritedContext {
             theme: Vec::new(),
             signals: vec![Signal { kind: SignalKind::Bool, easing: EasingFunction::Linear,
-                source_signal: 0, params: [0.0; 3], current_value: 1.0 }],
+                source_signal: 0, params: [0.0; 3], current_value: 1.0,
+                string_value: None }],
         };
         let result = convert_html_fragment(&fragment, &inherited, &StylesheetIndex::default()).expect("fragment");
         assert_eq!(result.resolved.signals.len(), 1);

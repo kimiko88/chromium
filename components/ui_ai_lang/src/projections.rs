@@ -13,12 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::hybrid_scene::HybridScene;
+use crate::hybrid_scene::{compute_layout_hybrid, HybridScene};
 use crate::js_bridge::{DirtyFlag, RuntimeState, RuntimeValue};
-use crate::layout::{Constraints, LayoutBox, LayoutResult, compute_layout_hybrid};
+use crate::layout::{Constraints, LayoutResult};
 use crate::paint_emitter::{PaintError, PaintStream};
 use crate::sgbin::{SceneGraphView, SgbinParseError};
-use crate::sgbin_writer::{SgbinWriteError, write_sgbin};
+use crate::sgbin_writer::SgbinWriteError;
 use crate::{
     BindingMode, NodeKind, Property, PropertyKey, PropertyValue, ResolvedDocument, SceneNode,
     Signal, SignalKind,
@@ -884,9 +884,8 @@ impl ProjectionSnapshot {
                 let node_id = json_u32(params_json, "nodeId")
                     .or_else(|| json_u32(params_json, "backendNodeId"))
                     .ok_or(CdpError::InvalidParams)?;
-                let node = self.node_from_cdp_id(node_id)?;
+                let bounds = self.node_from_cdp_id(node_id)?.absolute_bounds;
                 self.overlay_paint.clear();
-                let bounds = node.absolute_bounds;
                 self.overlay_paint
                     .draw_overlay_rect(
                         [bounds.x, bounds.y, bounds.width, bounds.height],
@@ -1019,7 +1018,7 @@ impl ProjectionSnapshot {
 
     fn resolved_property_string(
         &self,
-        node: &ProjectedNode,
+        _node: &ProjectedNode,
         property: &Property,
     ) -> Option<String> {
         if let BindingMode::Signal(index) = property.binding {
@@ -1385,7 +1384,7 @@ pub struct TranslatableUnit {
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct TextLeaf {
     node_idx: u32,
     text: String,

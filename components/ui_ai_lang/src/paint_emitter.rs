@@ -8,7 +8,7 @@
 //! Per-op data is inline. Variable-size text/path/image payloads live in one
 //! byte arena addressed by offsets; clearing a stream retains both capacities.
 
-use crate::layout::{LayoutBox, LayoutResult};
+use crate::layout::LayoutResult;
 use crate::sgbin::{PropertyValueView, SceneGraphView};
 use crate::{NodeKind, PropertyKey};
 
