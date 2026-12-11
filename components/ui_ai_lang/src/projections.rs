@@ -399,7 +399,7 @@ impl ProjectionSnapshot {
                 name,
                 value: self.node_value(node),
                 child_ids,
-                relative_bounds: node.local_bounds,
+                relative_bounds: self.ax_relative_bounds(node),
                 hierarchical_level: level,
                 disabled: states.0,
                 focused: states.1,
@@ -423,6 +423,21 @@ impl ProjectionSnapshot {
             parent = candidate.parent;
         }
         SYNTHETIC_AX_ROOT_ID
+    }
+
+    fn ax_relative_bounds(&self, node: &ProjectedNode) -> ProjectionRect {
+        let mut bounds = node.local_bounds;
+        let mut parent = node.parent;
+        while let Some(index) = parent {
+            let ancestor = &self.nodes[index as usize];
+            if ancestor.kind != NodeKind::Spacer {
+                break;
+            }
+            bounds.x += ancestor.local_bounds.x;
+            bounds.y += ancestor.local_bounds.y;
+            parent = ancestor.parent;
+        }
+        bounds
     }
 
     fn ax_children(&self, node_idx: u32) -> Vec<i32> {
@@ -497,14 +512,34 @@ impl ProjectionSnapshot {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| "Image".to_owned());
         }
-        node.legacy_attribute("aria-label")
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                node.string_property(PropertyKey::Name)
-                    .filter(|value| !value.trim().is_empty())
-            })
-            .or_else(|| node.payload.clone())
-            .unwrap_or_default()
+        if let Some(name) = node.legacy_attribute("aria-label")
+            .filter(|value| !value.trim().is_empty()) {
+            return name;
+        }
+        if let Some(name) = node.string_property(PropertyKey::Name)
+            .filter(|value| !value.trim().is_empty()) {
+            return name;
+        }
+        if let Some(payload) = node.payload.as_ref().filter(|value| !value.trim().is_empty()) {
+            return payload.clone();
+        }
+        let mut text = String::new();
+        let mut stack = node.children.iter().rev().copied().collect::<Vec<_>>();
+        while let Some(index) = stack.pop() {
+            let descendant = &self.nodes[index as usize];
+            if descendant.kind == NodeKind::Spacer {
+                continue;
+            }
+            if descendant.is_text_leaf() {
+                if !text.is_empty() { text.push(' '); }
+                if let Some(payload) = &descendant.payload { text.push_str(payload); }
+            } else {
+                for child in descendant.children.iter().rev() {
+                    stack.push(*child);
+                }
+            }
+        }
+        text.trim().to_owned()
     }
 
     fn node_value(&self, node: &ProjectedNode) -> Option<String> {
@@ -1116,13 +1151,6 @@ impl FlatTextIndex {
                 bounds: node.absolute_bounds,
                 block_owner,
             });
-        }
-        for index in 0..leaves.len().saturating_sub(1) {
-            leaves[index].block_owner = if leaves[index].block_owner != leaves[index + 1].block_owner {
-                leaves[index].block_owner
-            } else {
-                leaves[index].block_owner
-            };
         }
         Self {
             full_text: String::new(),
