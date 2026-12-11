@@ -210,6 +210,14 @@ impl From<SgbinParseError> for RuntimeError {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeInfo {
+    pub node_idx: usize,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub tag_name: String,
+}
+
 #[derive(Clone, Debug)]
 struct NodeRuntimeInfo {
     id: Option<String>,
@@ -218,6 +226,8 @@ struct NodeRuntimeInfo {
     on_click: Option<String>,
     on_hover: Option<String>,
     kind: NodeKind,
+    payload: Option<String>,
+    legacy_attributes: Vec<(String, String)>,
     parent: Option<usize>,
     depth: usize,
     condition_signals: BTreeMap<String, u32>,
@@ -390,6 +400,75 @@ impl RuntimeState {
         self.absolute_boxes.get(index).copied()
     }
 
+    pub fn get_box_for_node(&self, node_idx: usize) -> Option<LayoutBox> {
+        self.absolute_boxes.get(node_idx).copied()
+    }
+
+    pub fn resolve_id(&self, id: &str) -> Option<usize> {
+        self.legacy_id_map.get(id).map(|index| *index as usize)
+    }
+
+    pub fn get_node_info(&self, node_idx: usize) -> Option<NodeInfo> {
+        let node = self.nodes.get(node_idx)?;
+        let tag_name = node.legacy_attributes.iter()
+            .find_map(|(name, value)| (name == "tagName").then_some(value.clone()))
+            .unwrap_or_else(|| node.kind.source_name().to_owned());
+        Some(NodeInfo {
+            node_idx,
+            id: node.id.clone(),
+            name: node.name.clone(),
+            tag_name,
+        })
+    }
+
+    pub fn get_text(&self, node_idx: usize) -> Option<&str> {
+        self.dynamic_patches.get(node_idx).and_then(|patch| patch.text.as_deref())
+            .or_else(|| self.nodes.get(node_idx).and_then(|node| node.payload.as_deref()))
+    }
+
+    pub fn get_value(&self, node_idx: usize) -> Option<String> {
+        if let Some(value) = self.dynamic_patches.get(node_idx).and_then(|patch| patch.value.as_ref()) {
+            return Some(value.clone());
+        }
+        self.nodes.get(node_idx)?.legacy_attributes.iter()
+            .find_map(|(name, value)| (name == "value").then_some(value.clone()))
+    }
+
+    pub fn get_attribute(&self, node_idx: usize, name: &str) -> Option<String> {
+        let node = self.nodes.get(node_idx)?;
+        if name == "id" { return node.id.clone(); }
+        if name == "name" { return node.name.clone(); }
+        node.legacy_attributes.iter().find_map(|(key, value)|
+            (key == name).then_some(value.clone()))
+    }
+
+    pub fn get_property(&self, node_idx: usize, key: PropertyKey) -> Option<&PropertyValue> {
+        self.dynamic_patches.get(node_idx).and_then(|patch| patch.properties.get(&key))
+            .or_else(|| resolved_nodes(&self.resolved).get(node_idx)
+                .and_then(|node| node.props.iter().rev().find(|property| property.key == key))
+                .map(|property| &property.value))
+    }
+
+    pub fn has_class(&self, node_idx: usize, class_name: &str) -> bool {
+        if self.dynamic_patches.get(node_idx).is_some_and(|patch| patch.classes.contains(class_name)) {
+            return true;
+        }
+        let Some(node) = self.nodes.get(node_idx) else { return false; };
+        let Some(signal) = node.condition_signals.get(&format!("class:{class_name}")) else {
+            return false;
+        };
+        self.signals.get(*signal as usize)
+            .is_some_and(|slot| slot.signal.kind == SignalKind::Bool && slot.signal.current_value != 0.0)
+    }
+
+    pub fn find_legacy_attribute_values(&self, name: &str) -> Vec<usize> {
+        let mut result = BTreeSet::new();
+        for ((attribute, _), nodes) in &self.legacy_attribute_map {
+            if attribute == name { result.extend(nodes.iter().copied()); }
+        }
+        result.into_iter().collect()
+    }
+
     pub fn find_legacy_attribute(&self, name: &str, value: &str) -> &[usize] {
         self.legacy_attribute_map.get(&(name.to_owned(), value.to_owned()))
             .map(Vec::as_slice).unwrap_or(&[])
@@ -409,7 +488,7 @@ impl RuntimeState {
     }
 
     pub fn queue_set_text(&mut self, node_idx: usize, value: impl Into<String>) -> Result<(), RuntimeError> {
-        self.ensure_node_kind(node_idx, &[NodeKind::Text, NodeKind::Rich, NodeKind::Prose])?;
+        self.ensure_node(node_idx)?;
         self.pending.push_back(Mutation::SetText { node_idx, value: value.into() });
         Ok(())
     }
@@ -485,7 +564,7 @@ impl RuntimeState {
                     next_dirty.merge(self.signal_dirty[index as usize]);
                 }
                 Mutation::SetText { node_idx, value } => {
-                    self.ensure_node_kind(node_idx, &[NodeKind::Text, NodeKind::Rich, NodeKind::Prose])?;
+                    self.ensure_node(node_idx)?;
                     let metrics = measure_text(node_idx, &value)
                         .ok_or(RuntimeError::MissingTextMetrics(node_idx))?;
                     if !metrics.0.is_finite() || !metrics.1.is_finite() || metrics.0 < 0.0 || metrics.1 < 0.0 {
@@ -799,7 +878,15 @@ fn build_node_runtime_info(document: &ResolvedDocument) -> Vec<NodeRuntimeInfo> 
             None
         }).unwrap_or(0.0);
         let mut condition_signals = BTreeMap::new();
+        let mut legacy_attributes = Vec::new();
         for property in &node.props {
+            if property.key == PropertyKey::LegacyAttribute {
+                if let PropertyValue::String(encoded) = &property.value {
+                    if let Some((name, value)) = encoded.split_once('=') {
+                        legacy_attributes.push((name.to_owned(), value.to_owned()));
+                    }
+                }
+            }
             if property.key == PropertyKey::Condition {
                 if let (PropertyValue::String(value), BindingMode::Literal) = (&property.value, property.binding) {
                     if let Some((index, label)) = value.split_once(':') {
@@ -817,6 +904,8 @@ fn build_node_runtime_info(document: &ResolvedDocument) -> Vec<NodeRuntimeInfo> 
             on_click: get_string(PropertyKey::OnClick),
             on_hover: get_string(PropertyKey::OnHover),
             kind: node.kind,
+            payload: node.payload.clone(),
+            legacy_attributes,
             parent,
             depth,
             condition_signals,
