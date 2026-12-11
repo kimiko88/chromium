@@ -18,6 +18,7 @@ rust_static_library("ui_ai_lang") {
     "src/lib.rs",
     "src/parser.rs",
     "src/paint_emitter.rs",
+    "src/projections.rs",
     "src/sgbin.rs",
     "src/sgbin_writer.rs",
   ]
