@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "third_party/blink/renderer/core/ui_ai/ui_ai_v8_bindings.h"
+#include "third_party/uiai_engine/uiai_projection_adapter.h"
 
 #include <cmath>
 #include <cstring>
@@ -344,6 +345,33 @@ bool UiAiV8Bindings::ValidateAutofillTargets(
   }
 }
 
+bool UiAiV8Bindings::ApplyAutofillValues(
+    base::span<const uint32_t> node_indices,
+    base::span<const String> values) {
+  if (RequiresBlinkFallback() || node_indices.size() != values.size() ||
+      !ValidateAutofillTargets(node_indices)) {
+    return false;
+  }
+
+  std::vector<ui_ai::AutofillValue> patches;
+  patches.reserve(node_indices.size());
+  try {
+    for (size_t index = 0; index < node_indices.size(); ++index) {
+      patches.push_back(
+          ui_ai::AutofillValue{node_indices[index], values[index].Utf8()});
+    }
+    ui_ai::runtime_apply_autofill(
+        *runtime_,
+        rust::Slice<const ui_ai::AutofillValue>(patches.data(),
+                                                patches.size()));
+    commit_scheduled_ = true;
+    ScheduleFrameCommit();
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 bool UiAiV8Bindings::RequiresBlinkFallback() const {
   return deopt_requested_ || ui_ai::runtime_requires_blink_fallback(*runtime_);
 }
@@ -522,6 +550,55 @@ std::optional<ui_ai::RuntimeCdpResult> UiAiV8Bindings::HandleCdpCommand(
   } catch (const std::exception&) {
     return std::nullopt;
   }
+}
+
+std::optional<UiAiOverlayPaint> UiAiV8Bindings::BuildSelectionPaint(
+    float start_x,
+    float start_y,
+    float end_x,
+    float end_y,
+    uint32_t rgba_color) const {
+  if (RequiresBlinkFallback() ||
+      !std::isfinite(start_x) || !std::isfinite(start_y) ||
+      !std::isfinite(end_x) || !std::isfinite(end_y)) {
+    return std::nullopt;
+  }
+  try {
+    const ui_ai::RuntimePaintFrame frame = ui_ai::runtime_selection_paint(
+        *runtime_, start_x, start_y, end_x, end_y, rgba_color);
+    if (frame.record_size != 100 || frame.ops.empty() ||
+        frame.ops.size() % frame.record_size != 0) {
+      return std::nullopt;
+    }
+    UiAiOverlayPaint paint;
+    paint.op_bytes.assign(frame.ops.begin(), frame.ops.end());
+    paint.data.assign(frame.data.begin(), frame.data.end());
+    paint.record_size = frame.record_size;
+    return paint;
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
+std::optional<ui::AXTreeUpdate> UiAiV8Bindings::BuildAXTreeUpdate() const {
+  const std::optional<std::string> json = BuildAXTreeUpdateJson();
+  if (!json)
+    return std::nullopt;
+  ui::AXTreeUpdate update;
+  if (!uiai::BuildAXTreeUpdateFromJson(*json, &update))
+    return std::nullopt;
+  return update;
+}
+
+std::optional<std::vector<autofill::FormData>>
+UiAiV8Bindings::BuildAutofillForms(const GURL& document_url) const {
+  const std::optional<std::string> json = BuildAutofillFormsJson();
+  if (!json)
+    return std::nullopt;
+  std::vector<autofill::FormData> forms;
+  if (!uiai::BuildAutofillFormsFromJson(*json, document_url, &forms))
+    return std::nullopt;
+  return forms;
 }
 
 std::array<uint32_t, 3> UiAiV8Bindings::ReadSharedFlags() const {
