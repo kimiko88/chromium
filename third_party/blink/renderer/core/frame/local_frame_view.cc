@@ -3859,6 +3859,17 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
     return;
   }
 
+  // Keep the Rust layout constraints in sync with the current document
+  // viewport before consulting the paint cache. A size change performs one
+  // layout recomputation and advances the paint generation; an unchanged size
+  // is a no-op. If relayout cannot be represented, leave the page to Blink.
+  if (!runtime->UpdateViewportConstraints(
+          static_cast<float>(document_bounds.width()),
+          static_cast<float>(document_bounds.height()))) {
+    remove_layer();
+    return;
+  }
+
   const float device_scale_factor =
       frame_->GetDocument()->DevicePixelRatio();
   const uint64_t paint_generation = runtime->PaintGeneration();
