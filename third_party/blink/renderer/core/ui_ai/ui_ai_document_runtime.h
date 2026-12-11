@@ -55,6 +55,7 @@ class CORE_EXPORT UiAiDocumentRuntime final
 
   bool IsActive() const;
   bool RequiresBlinkFallback() const;
+  std::optional<UiAiPaintFrame> BuildPaintFrame() const;
   std::array<uint32_t, 3> ReadSharedFlags() const;
   void ClearDeoptFlag();
 
