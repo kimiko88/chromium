@@ -130,7 +130,7 @@ mod ffi {
             end_y: f32,
         ) -> String;
         fn runtime_translatable_units_json(runtime: &UiAiRuntime) -> Result<String>;
-        fn runtime_apply_translations(
+        fn runtime_queue_translations(
             runtime: &mut UiAiRuntime,
             node_indices: &[u32],
             translations_utf8: &str,
@@ -617,7 +617,7 @@ fn runtime_translatable_units_json(runtime: &UiAiRuntime) -> Result<String, Stri
     Ok(projection.extract_translatable_units_json())
 }
 
-fn runtime_apply_translations(
+fn runtime_queue_translations(
     runtime: &mut UiAiRuntime,
     node_indices: &[u32],
     translations_utf8: &str,
@@ -648,15 +648,7 @@ fn runtime_apply_translations(
     projection
         .apply_translations_to_runtime(&mut runtime.state, &patches)
         .map_err(error_string)?;
-
-    // Translation can change intrinsic text size. Require current metrics
-    // from Blink's text shaper before committing the microtask batch.
-    let metrics = runtime.text_metrics.clone();
-    runtime
-        .state
-        .commit_microtask_batch(|node_idx, _text| metrics.get(&node_idx).copied())
-        .map(|_| ())
-        .map_err(error_string)
+    Ok(())
 }
 
 fn runtime_ax_tree_json(runtime: &UiAiRuntime) -> Result<String, String> {
