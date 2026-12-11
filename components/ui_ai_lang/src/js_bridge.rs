@@ -439,6 +439,14 @@ impl RuntimeState {
         self.legacy_id_map.get(id).map(|index| *index as usize)
     }
 
+    /// Resolve a legacy attribute only when it identifies exactly one scene
+    /// node. Ambiguous names (for example radio groups) are deliberately not
+    /// guessed; callers must retain Blink's ordinary event path for them.
+    pub fn resolve_unique_legacy_attribute(&self, name: &str, value: &str) -> Option<usize> {
+        let nodes = self.legacy_attribute_map.get(&(name.to_owned(), value.to_owned()))?;
+        (nodes.len() == 1).then_some(nodes[0])
+    }
+
     pub fn get_node_info(&self, node_idx: usize) -> Option<NodeInfo> {
         let node = self.nodes.get(node_idx)?;
         let tag_name = node.legacy_attributes.iter()
@@ -1519,6 +1527,27 @@ mod tests {
         assert!(types.contains(&"pointerenter"));
         assert!(types.contains(&"pointerleave"));
         assert!(types.iter().filter(|kind| **kind == "pointermove").count() == 2);
+    }
+
+    #[test]
+    fn legacy_name_resolution_only_accepts_a_unique_control() {
+        let mut root = SceneNode::new(NodeKind::Form);
+        let mut first = SceneNode::new(NodeKind::Input);
+        first.props.push(Property::literal(PropertyKey::LegacyAttribute,
+            PropertyValue::String("name=account".into())));
+        root.children.push(first);
+        let mut state = runtime(ResolvedDocument::new(root), &[], Constraints::default());
+        assert_eq!(state.resolve_unique_legacy_attribute("name", "account"), Some(1));
+
+        let mut root = SceneNode::new(NodeKind::Form);
+        for _ in 0..2 {
+            let mut input = SceneNode::new(NodeKind::Input);
+            input.props.push(Property::literal(PropertyKey::LegacyAttribute,
+                PropertyValue::String("name=choice".into())));
+            root.children.push(input);
+        }
+        let state = runtime(ResolvedDocument::new(root), &[], Constraints::default());
+        assert_eq!(state.resolve_unique_legacy_attribute("name", "choice"), None);
     }
 
     #[test]
