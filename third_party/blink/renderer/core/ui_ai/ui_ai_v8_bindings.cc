@@ -297,6 +297,15 @@ bool UiAiV8Bindings::RequiresBlinkFallback() const {
   return ui_ai::runtime_requires_blink_fallback(*runtime_);
 }
 
+std::optional<uint32_t> UiAiV8Bindings::ResolveNodeId(const String& id) const {
+  const std::string utf8 = id.Utf8();
+  const int64_t index =
+      ui_ai::runtime_resolve_id(*runtime_, ToRustStr(utf8));
+  if (index < 0 || index > std::numeric_limits<uint32_t>::max())
+    return std::nullopt;
+  return static_cast<uint32_t>(index);
+}
+
 UiAiV8Bindings* UiAiV8Bindings::FromCallback(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   if (info.Data().IsEmpty() || !info.Data()->IsExternal())
