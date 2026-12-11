@@ -118,6 +118,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   v8::Local<v8::Value> ParseJson(const std::string&) const;
   void SetReturnJson(const v8::FunctionCallbackInfo<v8::Value>&,
                      const std::string&) const;
+  std::string CapturePreservedStateJson(const std::string& reason) const;
   void QueueText(uint32_t node_idx, const String& value);
   void QueueInput(uint32_t node_idx, const String& value, bool change);
   void ScheduleFrameCommit();
