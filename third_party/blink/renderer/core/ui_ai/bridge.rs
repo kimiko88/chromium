@@ -286,32 +286,79 @@ fn parse_color(value: &str) -> Option<u32> {
     }
 }
 
-fn parse_runtime_property(key: ui_ai_lang::PropertyKey, value: &str) -> Result<ui_ai_lang::PropertyValue, String> {
+fn parse_runtime_property(
+    key: ui_ai_lang::PropertyKey,
+    value: &str,
+) -> Result<ui_ai_lang::PropertyValue, String> {
     use ui_ai_lang::{PropertyKey as K, PropertyValue as V};
+
     if matches!(key, K::Background | K::Color) {
         return parse_color(value).map(V::Rgba)
-            .ok_or_else(|| format!("invalid color property value: {value}"));
+            .ok_or_else(|| format!("invalid hex color for {:?}: {value}", key));
     }
-    if matches!(key, K::Display | K::Direction | K::Pack | K::Align | K::Anchor |
-        K::Fit | K::Blend | K::TextAs | K::Role | K::InputKind | K::Action |
-        K::OnClick | K::OnHover) {
+
+    if key == K::Display {
+        if !matches!(value, "none" | "block" | "row" | "col" | "flex" | "grid") {
+            return Err(format!("invalid display value: {value}"));
+        }
         return Ok(V::String(value.to_owned()));
     }
-    let numeric = value.trim().strip_suffix("px").or_else(|| value.trim().strip_suffix("dp"))
-        .or_else(|| value.trim().strip_suffix("dip")).or_else(|| value.trim().strip_suffix("pt"))
-        .unwrap_or(value.trim());
-    if let Ok(number) = numeric.parse::<f32>() {
-        if number.is_finite() { return Ok(V::F32(number)); }
+
+    if matches!(key, K::Direction | K::Pack | K::Align | K::Anchor |
+        K::Fit | K::Blend | K::TextAs | K::Role | K::InputKind | K::Action |
+        K::OnClick | K::OnHover | K::Name | K::Placeholder | K::Alt |
+        K::Border | K::Shadow | K::Clip | K::PathData | K::FormMethod |
+        K::FontWeight | K::TextAlign | K::GridColumns | K::GridRows) {
+        return Ok(V::String(value.to_owned()));
     }
-    if matches!(key, K::Offset | K::View | K::Pad) {
+
+    if matches!(key, K::Offset | K::View) {
         let trimmed = value.trim().trim_start_matches('[').trim_end_matches(']');
-        let pair: Vec<f32> = trimmed.split(',').filter_map(|part| {
-            let value = part.trim().trim_end_matches("px").parse::<f32>().ok()?;
-            value.is_finite().then_some(value)
-        }).collect();
-        if pair.len() == 2 { return Ok(V::DimPair(pair[0], pair[1])); }
+        let pair: Result<Vec<f32>, _> = trimmed.split(',')
+            .map(|part| {
+                let part = part.trim().strip_suffix("px").unwrap_or(part.trim());
+                part.parse::<f32>()
+            })
+            .collect();
+        let pair = pair.map_err(|_| format!("invalid pair property value: {value}"))?;
+        if pair.len() != 2 || pair.iter().any(|number| !number.is_finite()) {
+            return Err(format!("pair property requires two finite numbers: {value}"));
+        }
+        return Ok(V::DimPair(pair[0], pair[1]));
     }
-    Ok(V::String(value.to_owned()))
+
+    if key == K::Pad {
+        let trimmed = value.trim().trim_start_matches('[').trim_end_matches(']');
+        if trimmed.contains(',') {
+            let pair: Result<Vec<f32>, _> = trimmed.split(',')
+                .map(|part| {
+                    let part = part.trim().strip_suffix("px").unwrap_or(part.trim());
+                    part.parse::<f32>()
+                })
+                .collect();
+            let pair = pair.map_err(|_| format!("invalid padding pair: {value}"))?;
+            if pair.len() == 2 && pair.iter().all(|number| number.is_finite()) {
+                return Ok(V::DimPair(pair[0], pair[1]));
+            }
+            return Err(format!("padding pair requires two finite numbers: {value}"));
+        }
+        return Ok(V::String(value.to_owned()));
+    }
+
+    let numeric = value.trim().strip_suffix("px")
+        .or_else(|| value.trim().strip_suffix("dp"))
+        .or_else(|| value.trim().strip_suffix("dip"))
+        .or_else(|| value.trim().strip_suffix("pt"))
+        .unwrap_or(value.trim());
+    let number = numeric.parse::<f32>()
+        .map_err(|_| format!("property {:?} requires a numeric value: {value}", key))?;
+    if !number.is_finite() {
+        return Err(format!("property {:?} must be finite: {value}", key));
+    }
+    if key == K::Opacity && !(0.0..=1.0).contains(&number) {
+        return Err(format!("opacity must be between 0 and 1: {value}"));
+    }
+    Ok(V::F32(number))
 }
 
 fn runtime_queue_property(
