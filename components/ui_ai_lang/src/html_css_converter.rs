@@ -906,7 +906,11 @@ fn add_element_attributes(node: &mut SceneNode, legacy: &LegacyNode, ctx: &mut C
             }
         }
         "button" => {
-            if let Some(action) = legacy.attributes.get("data-action") {
+            // data-on-click is lowered below to an Interact wrapper. Accept it
+            // here as the button's explicit action too, instead of incorrectly
+            // marking the whole converted page for Blink fallback.
+            if let Some(action) = legacy.attributes.get("data-action")
+                .or_else(|| legacy.attributes.get("data-on-click")) {
                 append_property(node, PropertyKey::Action, PropertyValue::String(action.clone()), BindingMode::Literal);
             } else {
                 ctx.issue(&selector_for(legacy), IssueSeverity::ForceDeopt,
@@ -1457,5 +1461,31 @@ mod tests {
         };
         let result = convert_html_fragment(&fragment, &inherited, &StylesheetIndex::default()).expect("fragment");
         assert_eq!(result.resolved.signals.len(), 1);
+    }
+
+    
+    #[test]
+    fn data_on_click_is_an_explicit_action_for_converted_buttons() {
+        let mut button = LegacyNode::element("button");
+        button.id = Some("increment".into());
+        button.attributes.insert("data-on-click".into(), "increment".into());
+
+        let converted = convert_page(&BlinkPageSnapshot {
+            root: button,
+            stylesheet_index: StylesheetIndex::default(),
+        }).expect("convert button with data-on-click");
+
+        assert_eq!(converted.report.force_deopt_count(), 0);
+        assert_eq!(converted.resolved.root.kind, NodeKind::Interact);
+        assert_eq!(
+            converted.resolved.root.props.iter().find(|prop| prop.key == PropertyKey::Action)
+                .map(|prop| &prop.value),
+            Some(&PropertyValue::String("increment".into())),
+        );
+        let button = &converted.resolved.root.children[0];
+        assert_eq!(button.kind, NodeKind::Button);
+        assert!(button.props.iter().any(|prop|
+            prop.key == PropertyKey::Action &&
+            prop.value == PropertyValue::String("increment".into())));
     }
 }
