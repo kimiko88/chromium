@@ -12,6 +12,8 @@
 
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/core/ui_ai/bridge.rs.h"
@@ -20,6 +22,7 @@
 
 namespace blink {
 
+class LocalFrameView;
 class ScriptState;
 
 // Installs window.__uiaiHost into one V8 context and owns its opaque Rust
@@ -56,8 +59,12 @@ class CORE_EXPORT UiAiV8Bindings final {
   // Publishes window.__uiaiHost and evaluates the packaged shim source.
   bool Install(const String& legacy_dom_shim_source);
 
-  // Called once from the pre-render scheduling point. All JS mutations
-  // queued since the last call are committed in one RuntimeState batch.
+  // Attach to the frame's lifecycle start hook. CommitBeforeFrame is enqueued
+  // once and runs after WillStartLifecycleUpdate but before layout/paint.
+  void AttachToFrameView(LocalFrameView&);
+  void DetachFromFrameView();
+
+  // Can also be called directly by a custom renderer pre-frame hook.
   bool CommitBeforeFrame();
 
   // Blink event ingress. Coordinates are CSS pixels in the scene viewport.
@@ -103,6 +110,8 @@ class CORE_EXPORT UiAiV8Bindings final {
                      const std::string&) const;
   void QueueText(uint32_t node_idx, const String& value);
   void QueueInput(uint32_t node_idx, const String& value, bool change);
+  void ScheduleFrameCommit();
+  void RunScheduledCommit();
 
   ScriptState* script_state_;
   rust::Box<ui_ai::UiAiRuntime> runtime_;
@@ -111,6 +120,9 @@ class CORE_EXPORT UiAiV8Bindings final {
   v8::Global<v8::Object> host_object_;
   v8::Global<v8::Function> event_batch_callback_;
   bool commit_scheduled_ = false;
+  bool frame_commit_task_enqueued_ = false;
+  raw_ptr<LocalFrameView> frame_view_ = nullptr;
+  base::WeakPtrFactory<UiAiV8Bindings> weak_factory_{this};
 };
 
 }  // namespace blink
