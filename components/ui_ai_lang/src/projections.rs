@@ -370,9 +370,13 @@ impl ProjectionSnapshot {
 
     pub fn build_ax_tree_update(&self) -> AXTreeUpdateProjection {
         let mut output = Vec::with_capacity(self.nodes.len() + 1);
-        let root_children = self.nodes.first()
-            .map(|root| self.ax_children(root.node_idx))
-            .unwrap_or_default();
+        let root_children = self.nodes.first().map(|root| {
+            if root.kind == NodeKind::Spacer {
+                self.ax_children(root.node_idx)
+            } else {
+                vec![root.node_idx as i32 + 1]
+            }
+        }).unwrap_or_default();
         output.push(AXNodeProjection {
             id: SYNTHETIC_AX_ROOT_ID,
             parent_id: None,
