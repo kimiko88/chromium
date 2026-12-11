@@ -72,6 +72,10 @@ class UiAiDocumentHost final {
   bool LoadSitePolicyCache(uint64_t now_ms);
   bool SaveSitePolicyCache() const;
 
+  bool CompileNativeSource(const std::string& source,
+                           std::vector<uint8_t>* sgbin) const;
+  bool ValidateSgbin(base::span<const uint8_t> bytes) const;
+
   // Receives the flattened, effective SGBIN from the hybrid Rust runtime.
   // snapshot_sgbin validates and canonicalizes it before writing atomically.
   bool StorePostHydrationSnapshot(const std::string& partition_key,
