@@ -335,6 +335,37 @@ bool UiAiV8Bindings::RequiresBlinkFallback() const {
   return deopt_requested_ || ui_ai::runtime_requires_blink_fallback(*runtime_);
 }
 
+std::optional<UiAiPaintFrame> UiAiV8Bindings::BuildPaintFrame() const {
+  if (RequiresBlinkFallback())
+    return std::nullopt;
+
+  try {
+    ui_ai::RuntimePaintFrame runtime_frame =
+        ui_ai::runtime_emit_paint(*runtime_);
+    if (runtime_frame.record_size != 100 ||
+        runtime_frame.ops.empty() ||
+        runtime_frame.ops.size() % runtime_frame.record_size != 0 ||
+        !std::isfinite(runtime_frame.content_width) ||
+        !std::isfinite(runtime_frame.content_height) ||
+        runtime_frame.content_width <= 0.0f ||
+        runtime_frame.content_height <= 0.0f) {
+      return std::nullopt;
+    }
+
+    UiAiPaintFrame frame;
+    frame.op_bytes.assign(runtime_frame.ops.begin(), runtime_frame.ops.end());
+    frame.data.assign(runtime_frame.data.begin(), runtime_frame.data.end());
+    frame.record_size = runtime_frame.record_size;
+    frame.content_width = runtime_frame.content_width;
+    frame.content_height = runtime_frame.content_height;
+    return frame;
+  } catch (const std::exception&) {
+    // A paint export error is a speculative fast-path miss. Blink remains the
+    // authoritative renderer for this frame.
+    return std::nullopt;
+  }
+}
+
 std::array<uint32_t, 3> UiAiV8Bindings::ReadSharedFlags() const {
   std::array<uint32_t, 3> flags{};
   if (shared_flags_buffer_.IsEmpty())
