@@ -667,9 +667,14 @@ fn apply_state_styles(
     // IDs and names are stable across re-conversion. For anonymous elements,
     // the current signal count provides a deterministic per-node discriminator
     // because convert_node visits the legacy tree in preorder.
-    let identity = node.id.clone()
-        .or_else(|| node.attributes.get("name").cloned())
-        .unwrap_or_else(|| format!("{}:{}", node.tag, ctx.state_signals.len()));
+    let identity = node.id.clone().unwrap_or_else(|| {
+        format!(
+            "{}:{}:{}",
+            node.tag,
+            node.attributes.get("name").map(String::as_str).unwrap_or(""),
+            ctx.state_signals.len()
+        )
+    });
 
     for (state, declarations) in &style.pseudo {
         let key = format!("pseudo:{}:{identity}", state.source_name());
