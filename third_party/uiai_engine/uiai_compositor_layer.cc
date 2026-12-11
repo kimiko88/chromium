@@ -99,8 +99,9 @@ bool UiAiCompositorLayer::UpdateFrame(
   canvas->clear(SK_ColorTRANSPARENT);
   canvas->save();
   canvas->scale(device_scale_factor, device_scale_factor);
-  const bool replayed = paint_controller_.Replay(op_bytes, data, canvas,
-                                                  image_resolver);
+  const bool replayed = paint_controller_.Replay(
+      op_bytes, data, canvas, image_resolver,
+      /*require_complete_output=*/true);
   canvas->restore();
   if (!replayed)
     return false;
