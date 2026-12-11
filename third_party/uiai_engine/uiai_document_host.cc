@@ -386,17 +386,34 @@ std::vector<uint8_t> UiAiDocumentHost::RenderToSkPdf(
     base::span<const uint8_t> effective_sgbin,
     float page_width_pt,
     float page_height_pt) {
-  std::vector<uint8_t> ops;
-  std::vector<uint8_t> data;
-  constexpr float kCssPixelsPerPoint = 96.0f / 72.0f;
-  if (!BuildPaintBuffers(effective_sgbin,
-                         page_width_pt * kCssPixelsPerPoint,
-                         page_height_pt * kCssPixelsPerPoint,
-                         &ops, &data)) {
+  if (!std::isfinite(page_width_pt) || !std::isfinite(page_height_pt) ||
+      page_width_pt <= 0.0f || page_height_pt <= 0.0f) {
     return {};
   }
-  return paint_controller_.RenderToSkPdf(
-      ops, data, page_width_pt, page_height_pt);
+
+  constexpr float kCssPixelsPerPoint = 96.0f / 72.0f;
+  // Leave the document's vertical extent unconstrained (within the layout
+  // engine's finite limit); the root LayoutBox determines PDF page count.
+  constexpr float kMaximumDocumentHeightCssPx = 16'777'216.0f;
+  try {
+    const uiai::PaintBuffers buffers = uiai::emit_paint(
+        rust::Slice<const uint8_t>(
+            effective_sgbin.data(), effective_sgbin.size()),
+        page_width_pt * kCssPixelsPerPoint,
+        kMaximumDocumentHeightCssPx);
+    if (buffers.record_size != UiaiPaintController::kPaintOpRecordSize ||
+        buffers.ops.size() % UiaiPaintController::kPaintOpRecordSize != 0 ||
+        !std::isfinite(buffers.content_height) ||
+        buffers.content_height < 0.0f) {
+      return {};
+    }
+    ++layout_invocations_;
+    return paint_controller_.RenderToSkPdf(
+        buffers.ops, buffers.data, page_width_pt, page_height_pt,
+        buffers.content_height);
+  } catch (const rust::Error&) {
+    return {};
+  }
 }
 
 }  // namespace uiai
