@@ -82,6 +82,7 @@ bool UiAiCompositorLayer::UpdateFrame(
     float content_width_css_px,
     float content_height_css_px,
     float device_scale_factor,
+    uint64_t paint_generation,
     const UiaiPaintController::ImageResolver& image_resolver) {
   gfx::Size next_layer_bounds;
   gfx::Size next_pixel_size;
@@ -91,6 +92,16 @@ bool UiAiCompositorLayer::UpdateFrame(
                           device_scale_factor, &next_layer_bounds,
                           &next_pixel_size)) {
     return false;
+  }
+
+  // A committed generation is immutable. Reuse its Skia image when neither
+  // the content nor its raster scale changed; Blink may run many lifecycle
+  // updates without producing a new UI-AI scene.
+  if (has_frame_ && paint_generation_ == paint_generation &&
+      device_scale_factor_ == device_scale_factor &&
+      layer_bounds_ == next_layer_bounds &&
+      image_pixel_size_ == next_pixel_size) {
+    return true;
   }
 
   sk_sp<SkSurface> surface = SkSurface::MakeRasterN32Premul(
@@ -128,6 +139,8 @@ bool UiAiCompositorLayer::UpdateFrame(
   image_ = std::move(next_image);
   layer_bounds_ = next_layer_bounds;
   image_pixel_size_ = next_pixel_size;
+  paint_generation_ = paint_generation;
+  device_scale_factor_ = device_scale_factor;
   has_frame_ = true;
 
   layer_->SetBounds(layer_bounds_);
@@ -141,6 +154,8 @@ void UiAiCompositorLayer::ClearFrame() {
   image_ = cc::PaintImage();
   image_pixel_size_ = gfx::Size();
   layer_bounds_ = gfx::Size();
+  paint_generation_ = 0;
+  device_scale_factor_ = 0.0f;
   layer_->SetBounds(layer_bounds_);
   layer_->SetNeedsDisplay();
 }
