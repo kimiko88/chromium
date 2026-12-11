@@ -462,6 +462,29 @@ impl RuntimeState {
                 .map(|property| &property.value))
     }
 
+    pub fn get_property_value(&self, node_idx: usize, key: PropertyKey) -> Option<RuntimeValue> {
+        if let Some(value) = self.dynamic_patches.get(node_idx)
+            .and_then(|patch| patch.properties.get(&key)) {
+            return property_to_runtime_value(value, &self.resolved);
+        }
+        let node = resolved_node_at(&self.resolved, node_idx)?;
+        let property = node.props.iter().rev().find(|property| property.key == key)?;
+        match property.binding {
+            BindingMode::Signal(index) => {
+                let signal = self.signals.get(index as usize)?;
+                if signal.signal.kind == SignalKind::Bool && signal.signal.current_value == 0.0 {
+                    return None;
+                }
+                if signal.signal.kind == SignalKind::F32 || signal.signal.kind == SignalKind::String {
+                    return Some(signal.value());
+                }
+                property_to_runtime_value(&property.value, &self.resolved)
+            }
+            BindingMode::Literal | BindingMode::Token =>
+                property_to_runtime_value(&property.value, &self.resolved),
+        }
+    }
+
     pub fn has_class(&self, node_idx: usize, class_name: &str) -> bool {
         if let Some(value) = self.dynamic_patches.get(node_idx)
             .and_then(|patch| patch.classes.get(class_name)) {
@@ -911,6 +934,22 @@ fn is_descendant_of(nodes: &[NodeRuntimeInfo], node_idx: usize, ancestor_idx: us
         parent = nodes.get(index).and_then(|node| node.parent);
     }
     false
+}
+
+fn property_to_runtime_value(
+    value: &PropertyValue,
+    document: &ResolvedDocument,
+) -> Option<RuntimeValue> {
+    match value {
+        PropertyValue::F32(value) => Some(RuntimeValue::F32(*value)),
+        PropertyValue::Rgba(value) => Some(RuntimeValue::String(format!("#{value:08x}"))),
+        PropertyValue::DimPair(a, b) => Some(RuntimeValue::String(format!("{a},{b}"))),
+        PropertyValue::String(value) => Some(RuntimeValue::String(value.clone())),
+        PropertyValue::TokenRef(index) => {
+            let token = document.theme.get(*index as usize)?;
+            property_to_runtime_value(&token.value, document)
+        }
+    }
 }
 
 fn resolved_node_at(document: &ResolvedDocument, node_idx: usize) -> Option<&crate::SceneNode> {
