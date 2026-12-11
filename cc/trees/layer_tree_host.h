@@ -839,6 +839,16 @@ class CC_EXPORT LayerTreeHost : public MutatorHostDelegate {
   // LayerTreeHost interface to Proxy.
   void WillBeginMainFrame();
   void DidBeginMainFrame();
+  // Optional native UI-AI fast-path hooks. When the admission callback
+  // returns true, the frame is handled without calling the Blink client
+  // BeginMainFrame/UpdateLayerTreeHost callbacks. The update callback must
+  // mutate the cc layer tree and request/update layers as needed.
+  using UiAiBeginMainFrameCallback =
+      base::RepeatingCallback<bool(const viz::BeginFrameArgs&)>;
+  using UiAiUpdateLayerTreeCallback = base::RepeatingClosure;
+  void SetUiAiFrameCallbacks(UiAiBeginMainFrameCallback begin_frame,
+                             UiAiUpdateLayerTreeCallback update_layers);
+
   void BeginMainFrame(const viz::BeginFrameArgs& args);
   void BeginMainFrameNotExpectedSoon();
   void BeginMainFrameNotExpectedUntil(base::TimeTicks time);
@@ -1140,6 +1150,10 @@ class CC_EXPORT LayerTreeHost : public MutatorHostDelegate {
 
   raw_ptr<LayerTreeHostDelegate> client_;
   raw_ptr<LayerTreeHostSchedulingDelegate> scheduling_delegate_;
+
+  UiAiBeginMainFrameCallback uiai_begin_main_frame_callback_;
+  UiAiUpdateLayerTreeCallback uiai_update_layer_tree_callback_;
+  bool uiai_frame_handled_ = false;
   std::unique_ptr<Proxy> proxy_;
   std::unique_ptr<TaskRunnerProvider> task_runner_provider_;
 
