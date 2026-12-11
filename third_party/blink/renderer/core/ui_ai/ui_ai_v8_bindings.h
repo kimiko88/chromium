@@ -36,6 +36,12 @@ struct UiAiPaintFrame {
   uint64_t generation = 0;
 };
 
+struct UiAiOverlayPaint {
+  std::vector<uint8_t> op_bytes;
+  std::vector<uint8_t> data;
+  uint32_t record_size = 0;
+};
+
 // Installs window.__uiaiHost into one V8 context and owns its opaque Rust
 // RuntimeState. Install() attaches the binding to the current LocalFrameView
 // and schedules each batch before the next layout/paint lifecycle.
@@ -93,8 +99,9 @@ class CORE_EXPORT UiAiV8Bindings final {
   // Native browser projections exported from the committed effective scene.
   std::optional<std::string> BuildAXTreeUpdateJson() const;
   std::optional<std::string> BuildAutofillFormsJson() const;
-  std::optional<std::string> HandleCdpCommand(const std::string& method,
-                                              const std::string& params_json);
+  std::optional<ui_ai::RuntimeCdpResult> HandleCdpCommand(
+      const std::string& method,
+      const std::string& params_json);
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
   std::array<uint32_t, 3> ReadSharedFlags() const;
   void ClearDeoptFlag();
