@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -232,7 +233,7 @@ UiAiV8Bindings* UiAiV8Bindings::FromCallback(
 void UiAiV8Bindings::ThrowException(const std::string& message) const {
   v8::Isolate* isolate = script_state_->GetIsolate();
   isolate->ThrowException(v8::Exception::Error(
-      V8String(isolate, String::FromUTF8(message))));
+      V8String(isolate, String::FromUtf8(message))));
 }
 
 std::string UiAiV8Bindings::ToUtf8(v8::Local<v8::Value> value) const {
