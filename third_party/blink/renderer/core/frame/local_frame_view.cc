@@ -95,6 +95,8 @@
 #include "third_party/blink/renderer/core/frame/frame_view_auto_size_info.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+#include "third_party/uiai_engine/uiai_compositor_layer.h"
 #include "third_party/blink/renderer/core/frame/local_frame_client.h"
 #include "third_party/blink/renderer/core/frame/local_frame_metrics_aggregator.h"
 #include "third_party/blink/renderer/core/frame/location.h"
@@ -555,6 +557,13 @@ void LocalFrameView::ForAllRemoteFrameViews(
 
 void LocalFrameView::Dispose() {
   CHECK(!IsInPerformLayout());
+
+  // Detach the non-Oilpan cc layer before the view and its root compositor
+  // structures are torn down (LocalFrameView instances may also be reused).
+  if (ui_ai_compositor_layer_) {
+    ui_ai_compositor_layer_->layer()->RemoveFromParent();
+    ui_ai_compositor_layer_.reset();
+  }
 
   // TODO(dcheng): It's wrong that the frame can be detached before the
   // LocalFrameView. Figure out what's going on and fix LocalFrameView to be
@@ -3409,6 +3418,11 @@ void LocalFrameView::RunPaintLifecyclePhase(PaintBenchmarkMode benchmark_mode) {
                          paint_artifact_compositor_->NeedsUpdate() ==
                              PaintArtifactCompositor::UpdateType::kFull;
     PushPaintArtifactToCompositor(paint_controller.has_value());
+
+    // Keep Blink's full style/layout/pre-paint/paint lifecycle intact. The
+    // UI-AI output is an additional validated cc::PictureLayer submitted only
+    // after the normal Blink root is ready; any deopt or paint miss removes it.
+    UpdateUiAiCompositorLayer();
   }
 
   size_t total_animations_count = 0;
@@ -3796,6 +3810,54 @@ void LocalFrameView::PushPaintArtifactToCompositor(bool repainted) {
       paint_controller_persistent_data_->GetPaintArtifact(),
       viewport_properties, scroll_translation_nodes,
       std::move(view_transition_requests));
+}
+
+void LocalFrameView::UpdateUiAiCompositorLayer() {
+  auto remove_layer = [this]() {
+    if (!ui_ai_compositor_layer_)
+      return;
+    ui_ai_compositor_layer_->layer()->RemoveFromParent();
+    ui_ai_compositor_layer_.reset();
+  };
+
+  LocalDOMWindow* window = frame_ ? frame_->DomWindow() : nullptr;
+  UiAiDocumentRuntime* runtime =
+      window ? UiAiDocumentRuntime::FromIfExists(*window) : nullptr;
+  cc::Layer* root_layer = RootCcLayer();
+
+  // A missing runtime, a speculative deopt, or disabled compositing must
+  // immediately restore the ordinary Blink-only output.
+  if (!runtime || !runtime->IsActive() || !root_layer ||
+      !frame_->GetDocument()) {
+    remove_layer();
+    return;
+  }
+
+  std::optional<UiAiPaintFrame> frame = runtime->BuildPaintFrame();
+  if (!frame) {
+    remove_layer();
+    return;
+  }
+
+  if (!ui_ai_compositor_layer_) {
+    ui_ai_compositor_layer_ =
+        std::make_unique<uiai::UiAiCompositorLayer>();
+  }
+
+  const float device_scale_factor =
+      frame_->GetDocument()->DevicePixelRatio();
+  if (!ui_ai_compositor_layer_->UpdateFrame(
+          frame->op_bytes, frame->data, frame->content_width,
+          frame->content_height, device_scale_factor)) {
+    remove_layer();
+    return;
+  }
+
+  scoped_refptr<cc::PictureLayer> layer = ui_ai_compositor_layer_->layer();
+  if (layer->parent() != root_layer) {
+    layer->RemoveFromParent();
+    root_layer->AddChild(layer);
+  }
 }
 
 void LocalFrameView::AppendViewTransitionRequests(
