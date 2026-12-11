@@ -156,6 +156,37 @@ TEST_F(LocalFrameViewTest, UiAiNativeRuntimeAddsPictureLayerAfterBlinkPaint) {
   EXPECT_EQ(view->RootCcLayer()->children().size(), child_count_before + 1);
 }
 
+TEST_F(LocalFrameViewTest,
+       UiAiNativeRuntimeRejectsUnsupportedControlBeforeInstallingShim) {
+  SetBodyInnerHTML("");
+  UpdateAllLifecyclePhasesForTest();
+
+  const gfx::Size viewport = GetDocument().View()->Size();
+  ASSERT_GT(viewport.width(), 0);
+  ASSERT_GT(viewport.height(), 0);
+  ScriptState* script_state = ToScriptStateForMainWorld(&GetFrame());
+  ASSERT_TRUE(script_state);
+
+  const std::string source =
+      "input(id: \"field\", w: " + std::to_string(viewport.width()) +
+      "px, h: " + std::to_string(viewport.height()) + "px) {}";
+  auto text_measure = base::BindRepeating(
+      [](uint32_t, const String&) -> std::optional<gfx::SizeF> {
+        return std::nullopt;
+      });
+  auto frame_invalidation = base::BindRepeating(
+      [](uint8_t, uint64_t, const String&) {});
+
+  EXPECT_FALSE(UiAiDocumentRuntime::InstallNative(
+      script_state, source, String(), viewport.width(), viewport.height(),
+      std::move(text_measure), std::move(frame_invalidation)));
+
+  UiAiDocumentRuntime* runtime =
+      UiAiDocumentRuntime::FromIfExists(*GetFrame().DomWindow());
+  ASSERT_TRUE(runtime);
+  EXPECT_FALSE(runtime->IsActive());
+}
+
 TEST_F(LocalFrameViewTest, SetPaintInvalidationDuringUpdateAllLifecyclePhases) {
   SetBodyInnerHTML("<div id='a' style='color: blue'>A</div>");
   GetElementById("a")->setAttribute(html_names::kStyleAttr,
