@@ -164,14 +164,22 @@ bool UiAiDocumentRuntime::ApplyAutofillValues(
 bool UiAiDocumentRuntime::HandleCdpCommand(
     const std::string& method,
     const std::string& params_json,
-    std::string* response) {
+    std::string* response,
+    UiAiOverlayPaint* overlay) {
   if (!IsActive() || !response)
     return false;
-  std::optional<std::string> json =
+  std::optional<ui_ai::RuntimeCdpResult> result =
       bindings_->HandleCdpCommand(method, params_json);
-  if (!json)
+  if (!result)
     return false;
-  *response = std::move(*json);
+
+  response->assign(result->response_json.data(),
+                   result->response_json.size());
+  if (overlay) {
+    overlay->op_bytes.assign(result->ops.begin(), result->ops.end());
+    overlay->data.assign(result->data.begin(), result->data.end());
+    overlay->record_size = result->record_size;
+  }
   return true;
 }
 
