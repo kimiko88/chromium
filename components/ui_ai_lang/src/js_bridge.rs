@@ -230,7 +230,7 @@ enum Mutation {
     SetText { node_idx: usize, value: String },
     SetValue { node_idx: usize, value: String },
     SetProperty { node_idx: usize, key: PropertyKey, value: PropertyValue },
-    ToggleClass { id: String, class_name: String, force: Option<bool> },
+    ToggleClass { node_idx: Option<usize>, id: String, class_name: String, force: Option<bool> },
 }
 
 pub struct RuntimeState {
@@ -277,11 +277,12 @@ impl RuntimeState {
     ) -> Result<Self, RuntimeError> {
         let bytes = write_sgbin(&parsed.document)
             .map_err(|error| RuntimeError::InvalidSgbin(format!("{error:?}")))?;
+        let legacy_id_map = collect_id_map(&parsed.document);
         Self::new(
             parsed.document,
             bytes,
             parsed.signal_names,
-            collect_id_map(&parsed.document),
+            legacy_id_map,
             ClassStateMap::default(),
             constraints,
         )
@@ -436,9 +437,25 @@ impl RuntimeState {
         class_name: impl Into<String>,
         force: Option<bool>,
     ) {
+        let id = id.into();
+        let node_idx = self.legacy_id_map.get(&id).map(|index| *index as usize);
         self.pending.push_back(Mutation::ToggleClass {
-            id: id.into(), class_name: class_name.into(), force,
+            node_idx, id, class_name: class_name.into(), force,
         });
+    }
+
+    pub fn queue_toggle_class_for_node(
+        &mut self,
+        node_idx: usize,
+        class_name: impl Into<String>,
+        force: Option<bool>,
+    ) -> Result<(), RuntimeError> {
+        self.ensure_node(node_idx)?;
+        let id = self.nodes[node_idx].id.clone().unwrap_or_default();
+        self.pending.push_back(Mutation::ToggleClass {
+            node_idx: Some(node_idx), id, class_name: class_name.into(), force,
+        });
+        Ok(())
     }
 
     /// Commit all mutations collected during one JavaScript microtask turn.
@@ -492,22 +509,32 @@ impl RuntimeState {
                     changed_nodes.insert(node_idx);
                     next_dirty.merge(classify_property(key));
                 }
-                Mutation::ToggleClass { id, class_name, force } => {
+                Mutation::ToggleClass { node_idx, id, class_name, force } => {
+                    let target = node_idx.or_else(|| self.legacy_id_map.get(&id).map(|index| *index as usize));
+                    let class_signal = target.and_then(|index| self.nodes.get(index))
+                        .and_then(|node| node.condition_signals.get(&format!("class:{class_name}")).copied());
                     let matching: Vec<ClassStateBinding> = self.class_state_map.bindings.iter()
                         .filter(|binding| binding.class_name == class_name &&
-                            (binding.legacy_node_id.as_deref() == Some(id.as_str()) ||
-                             (binding.legacy_node_id.is_none() && id.is_empty())))
+                            (class_signal == Some(binding.signal_index) ||
+                             (binding.legacy_node_id.as_deref() == Some(id.as_str()) && !id.is_empty()) ||
+                             (binding.legacy_node_id.is_none() && target.is_none())))
                         .cloned().collect();
-                    let target_nodes: Vec<usize> = if !id.is_empty() {
-                        self.legacy_id_map.get(&id).map(|index| vec![*index as usize]).unwrap_or_default()
-                    } else { Vec::new() };
-                    if !target_nodes.is_empty() {
-                        self.dynamic_patches.for_node_mut(target_nodes[0]).classes.insert(class_name.clone());
-                        changed_nodes.insert(target_nodes[0]);
+
+                    if let Some(target) = target {
+                        let patch = self.dynamic_patches.for_node_mut(target);
+                        let enabled_now = class_signal.and_then(|index| self.signals.get(index as usize))
+                            .map(|slot| slot.signal.current_value != 0.0)
+                            .unwrap_or_else(|| patch.classes.contains(&class_name));
+                        let enabled = force.unwrap_or(!enabled_now);
+                        if enabled { patch.classes.insert(class_name.clone()); }
+                        else { patch.classes.remove(&class_name); }
+                        changed_nodes.insert(target);
                     }
+
                     if matching.is_empty() {
-                        // A class that was not represented in ClassStateMap may
-                        // alter layout in ways this converter cannot know.
+                        // A class not represented in ClassStateMap can affect
+                        // arbitrary selector/layout rules, so it always deopts
+                        // to a full layout invalidation.
                         next_dirty.merge(DirtyFlag::LayoutRequired);
                     }
                     for binding in matching {
