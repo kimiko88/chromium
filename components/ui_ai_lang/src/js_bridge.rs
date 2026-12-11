@@ -290,7 +290,7 @@ impl RuntimeState {
         parsed: ParsedDocument,
         constraints: Constraints,
     ) -> Result<Self, RuntimeError> {
-        let bytes = write_sgbin(&parsed.document)
+        let bytes = write_runtime_base_sgbin(&parsed.document)
             .map_err(|error| RuntimeError::InvalidSgbin(format!("{error:?}")))?;
         let legacy_id_map = collect_id_map(&parsed.document);
         Self::new(
@@ -911,6 +911,23 @@ impl RuntimeState {
     }
 }
 
+fn write_runtime_base_sgbin(
+    document: &ResolvedDocument,
+) -> Result<Vec<u8>, crate::sgbin_writer::SgbinWriteError> {
+    // SGBIN v1 has no string signal value field. Runtime-only string slots are
+    // retained in RuntimeState but serialized as inert f32 placeholders; the
+    // type checker prevents them from binding to scene properties.
+    let mut base = document.clone();
+    for signal in &mut base.signals {
+        if signal.kind == SignalKind::String {
+            signal.kind = SignalKind::F32;
+            signal.current_value = 0.0;
+            signal.string_value = None;
+        }
+    }
+    write_sgbin(&base)
+}
+
 fn collect_id_map(document: &ResolvedDocument) -> LegacyIdMap {
     let mut map = BTreeMap::new();
     for (index, node) in resolved_nodes(document).into_iter().enumerate() {
@@ -1262,6 +1279,21 @@ mod tests {
         assert_eq!(commit.dirty, DirtyFlag::LayoutRequired);
         assert_eq!(state.layout_generation(), before + 1);
         assert_eq!(state.dynamic_patches().get(index).unwrap().text.as_deref(), Some("last"));
+    }
+
+    #[test]
+    fn native_string_signals_remain_typed_in_runtime_without_sgbin_string_fields() {
+        let parsed = parse(r#"
+            state greeting: string = "hello";
+            col(id: "root") {
+                text(id: "label", intrinsic_w: 20px, intrinsic_h: 12px) "hello"
+            }
+        "#).expect("parse");
+        let mut state = RuntimeState::from_native(parsed, Constraints::default()).expect("runtime");
+        assert_eq!(state.get_signal("greeting"), Some(RuntimeValue::String("hello".into())));
+        state.queue_set_signal("greeting", RuntimeValue::String("welcome".into())).expect("queue");
+        state.commit_microtask_batch(|_, _| None).expect("commit");
+        assert_eq!(state.get_signal("greeting"), Some(RuntimeValue::String("welcome".into())));
     }
 
     #[test]
