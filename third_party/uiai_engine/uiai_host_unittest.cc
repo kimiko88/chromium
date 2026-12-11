@@ -14,6 +14,7 @@
 #include "third_party/skia/include/core/SkColor.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkSurface.h"
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -230,9 +231,16 @@ TEST(UiaiDocumentHostTest, AT14MapsHydratedSnapshotForTheNextAppShellFrame) {
     )";
     ASSERT_TRUE(first_visit.CompileNativeSource(kSource, &app_shell));
     ASSERT_TRUE(first_visit.ValidateSgbin(app_shell));
-    ASSERT_TRUE(first_visit.StorePostHydrationSnapshot(
-        "profile-partition", "/app", app_shell,
-        /*created_at_ms=*/1500, /*scene_fingerprint=*/0x1234));
+    // The first observation starts the stability window; the snapshot is not
+    // written until the same scene has remained stable for 150 ms.
+    EXPECT_FALSE(first_visit.SnapshotHydratedSceneIfReady(
+        "app-shell-first-visit", "profile-partition", "/app", app_shell,
+        /*now_ms=*/1500, /*scene_fingerprint=*/0x1234));
+    EXPECT_FALSE(base::PathExists(
+        snapshots.AppendASCII("not-the-cache-key.sgb")));
+    ASSERT_TRUE(first_visit.SnapshotHydratedSceneIfReady(
+        "app-shell-first-visit", "profile-partition", "/app", app_shell,
+        /*now_ms=*/1650, /*scene_fingerprint=*/0x1234));
   }
 
   uiai::UiAiDocumentHost next_visit(cache_path, snapshots);
@@ -241,7 +249,7 @@ TEST(UiaiDocumentHostTest, AT14MapsHydratedSnapshotForTheNextAppShellFrame) {
                 "app-shell-next-visit", "text/html",
                 "https://example.test", "/app",
                 "profile-partition", /*enable_uiai_engine=*/true,
-                /*force_deopt_count=*/0, /*now_ms=*/1600, &mapped),
+                /*force_deopt_count=*/0, /*now_ms=*/1700, &mapped),
             uiai::DocumentMode::kSgbinFastPath);
   ASSERT_TRUE(mapped);
 
