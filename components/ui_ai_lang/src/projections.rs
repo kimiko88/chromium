@@ -1286,13 +1286,32 @@ pub struct FlatTextIndex {
 impl FlatTextIndex {
     fn from_nodes(nodes: &[ProjectedNode]) -> Self {
         let mut index = Self::default();
+        let mut block_owners = vec![0u32; nodes.len()];
         let mut previous_block: Option<u32> = None;
         let mut previous_span: Option<usize> = None;
 
-        // Nodes are already in preorder. Build the contiguous UTF-8 buffer,
-        // span table and geometry index together in this one traversal.
-        for node in nodes.iter().filter(|node| node.is_text_leaf()) {
-            let block_owner = nearest_block_owner(nodes, node.node_idx);
+        // Nodes are preorder. Propagate each block owner from its already
+        // visited parent and build the text/span/geometry indexes in one O(N) walk.
+        for node in nodes {
+            let inherited_owner = node
+                .parent
+                .and_then(|parent| block_owners.get(parent as usize))
+                .copied()
+                .unwrap_or(0);
+            let semantic_role = node.role_name().unwrap_or_default();
+            let is_block = matches!(
+                node.kind,
+                NodeKind::Col | NodeKind::Form | NodeKind::Prose
+            ) || matches!(
+                semantic_role.as_str(),
+                "main" | "nav" | "navigation" | "article" | "header" | "footer" | "section"
+            );
+            let block_owner = if is_block { node.node_idx } else { inherited_owner };
+            block_owners[node.node_idx as usize] = block_owner;
+
+            if !node.is_text_leaf() {
+                continue;
+            }
             if previous_block.is_some_and(|previous| previous != block_owner) {
                 if let Some(span_index) = previous_span {
                     index.spans[span_index].is_block_boundary = true;
@@ -1547,7 +1566,10 @@ impl FlatTextIndex {
     }
 
     fn leaf(&self, node_idx: u32) -> Option<&TextLeaf> {
-        self.leaves.iter().find(|leaf| leaf.node_idx == node_idx)
+        self.leaves
+            .binary_search_by_key(&node_idx, |leaf| leaf.node_idx)
+            .ok()
+            .map(|index| &self.leaves[index])
     }
 
     fn position_at(&self, x: f32, y: f32) -> Option<TextPosition> {
@@ -1622,24 +1644,6 @@ impl FlatTextIndex {
             })
             .collect()
     }
-}
-
-fn nearest_block_owner(nodes: &[ProjectedNode], node_idx: u32) -> u32 {
-    let mut current = Some(node_idx);
-    while let Some(index) = current {
-        let node = &nodes[index as usize];
-        let role = node.role_name().unwrap_or_default();
-        if matches!(node.kind, NodeKind::Col | NodeKind::Form | NodeKind::Prose)
-            || matches!(
-                role.as_str(),
-                "main" | "nav" | "navigation" | "article" | "header" | "footer" | "section"
-            )
-        {
-            return index;
-        }
-        current = node.parent;
-    }
-    0
 }
 
 fn char_to_byte(text: &str, char_index: usize) -> Option<usize> {
