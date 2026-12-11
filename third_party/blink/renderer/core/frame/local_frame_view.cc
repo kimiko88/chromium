@@ -3858,8 +3858,31 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
     return;
   }
 
+  const float device_scale_factor =
+      frame_->GetDocument()->DevicePixelRatio();
+  const uint64_t paint_generation = runtime->PaintGeneration();
+
+  auto attach_layer = [this, root_layer]() {
+    scoped_refptr<cc::PictureLayer> layer = ui_ai_compositor_layer_->layer();
+    if (layer->parent() != root_layer) {
+      layer->RemoveFromParent();
+      root_layer->AddChild(layer);
+    }
+  };
+
+  // Do not export SGBIN, walk the scene or rasterize again when the runtime
+  // has not committed a visual change and the device scale is unchanged.
+  if (ui_ai_compositor_layer_ &&
+      ui_ai_compositor_layer_->has_frame() &&
+      ui_ai_compositor_layer_->paint_generation() == paint_generation &&
+      ui_ai_compositor_layer_->device_scale_factor() ==
+          device_scale_factor) {
+    attach_layer();
+    return;
+  }
+
   std::optional<UiAiPaintFrame> frame = runtime->BuildPaintFrame();
-  if (!frame ||
+  if (!frame || frame->generation != paint_generation ||
       frame->content_width < document_bounds.width() - 1.0f ||
       frame->content_width > document_bounds.width() + 1.0f ||
       frame->content_height < document_bounds.height() - 1.0f ||
@@ -3873,20 +3896,14 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
         std::make_unique<uiai::UiAiCompositorLayer>();
   }
 
-  const float device_scale_factor =
-      frame_->GetDocument()->DevicePixelRatio();
   if (!ui_ai_compositor_layer_->UpdateFrame(
           frame->op_bytes, frame->data, frame->content_width,
-          frame->content_height, device_scale_factor)) {
+          frame->content_height, device_scale_factor, frame->generation)) {
     remove_layer();
     return;
   }
 
-  scoped_refptr<cc::PictureLayer> layer = ui_ai_compositor_layer_->layer();
-  if (layer->parent() != root_layer) {
-    layer->RemoveFromParent();
-    root_layer->AddChild(layer);
-  }
+  attach_layer();
 }
 
 void LocalFrameView::AppendViewTransitionRequests(
