@@ -63,6 +63,9 @@ UiAiCompositorLayer::UiAiCompositorLayer()
   layer_->SetIsDrawable(true);
   layer_->SetContentsOpaque(false);
   layer_->SetMasksToBounds(true);
+  // This layer is the authoritative UI-AI replacement for its bounds, not a
+  // translucent decoration over Blink's copy of the same pixels.
+  layer_->SetBlendMode(SkBlendMode::kSrc);
   layer_->SetHitTestable(false);
 }
 
