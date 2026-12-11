@@ -16,6 +16,7 @@ pub mod js_bridge;
 pub mod layout;
 pub mod parser;
 pub mod paint_emitter;
+pub mod projections;
 pub mod sgbin;
 pub mod sgbin_writer;
 
