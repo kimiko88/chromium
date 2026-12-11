@@ -97,6 +97,7 @@ pub enum HybridError {
     InvalidSignalValue(u32),
     InvalidThemeToken(u32),
     InvalidSignalKind,
+    InvalidTree,
     OverlayIdSpaceExhausted,
     RootCannotBeHidden,
     NestedOverlayChildren,
@@ -543,7 +544,8 @@ impl<'a> HybridScene<'a> {
                                 .ok_or(HybridError::InvalidSignalIndex(index))?,
                         );
                     }
-                    if let PropertyValue::TokenRef(index) = property.value {
+                    if let PropertyValue::TokenRef(index) = &property.value {
+                        let index = *index;
                         let value = self.base.resolve_theme_token(index)
                             .ok_or(HybridError::InvalidThemeToken(index))?;
                         property.value = self.owned_base_value(&value)?;
@@ -707,6 +709,38 @@ mod tests {
             scene.update_overlay_with_invalidation(id, replacement).expect("update"),
             SceneInvalidation::Layout
         );
+    }
+
+    #[test]
+    fn flatten_resolves_replace_hide_and_child_order_into_one_ast() {
+        let mut root = SceneNode::new(NodeKind::Row);
+        root.id = Some("root".into());
+        root.children.push(SceneNode::new(NodeKind::Text).with_payload("old"));
+        root.children.push(SceneNode::new(NodeKind::Box));
+        let base = write_sgbin(&ResolvedDocument::new(root)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&base).expect("parse");
+        let before = view.bytes().to_vec();
+        let mut scene = HybridScene::new(view);
+
+        let replacement = SceneNode::new(NodeKind::Text).with_payload("replacement");
+        let inserted = SceneNode::new(NodeKind::Text).with_payload("inserted");
+        let replace_id = scene.insert_overlay(replacement, vec![]).expect("replacement");
+        let inserted_id = scene.insert_overlay(inserted, vec![]).expect("inserted");
+        scene.set_patch(1, PatchAction::Replace(replace_id)).expect("replace");
+        scene.set_patch(0, PatchAction::InsertChildren(vec![
+            NodeRef::Overlay(inserted_id),
+            NodeRef::Base(1),
+        ])).expect("ordered children");
+
+        let flattened = scene.flatten_resolved_document().expect("flatten");
+        assert_eq!(flattened.root.children.len(), 2);
+        assert_eq!(flattened.root.children[0].payload.as_deref(), Some("inserted"));
+        assert_eq!(flattened.root.children[1].payload.as_deref(), Some("replacement"));
+        assert_eq!(scene.base().bytes(), before.as_slice());
+
+        let bytes = write_sgbin(&flattened).expect("snapshot write");
+        let parsed = SceneGraphView::parse_zero_copy(&bytes).expect("snapshot parse");
+        assert_eq!(parsed.nodes().len(), 3);
     }
 
     #[test]
