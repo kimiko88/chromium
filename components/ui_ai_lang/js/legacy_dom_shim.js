@@ -42,10 +42,16 @@
   function requestBlinkDeopt(reason) {
     if (!IS_LEGACY_PAGE) return;
     if (sharedFlags && sharedFlags.length > 2) {
-      // The C++ document host samples shared_flags[2] at the lifecycle edge.
+      // Word 1 is diagnostic metadata; word 2 is the contractual deopt flag.
+      const reasonCode = /attachShadow/.test(reason) ? 1 :
+        /Document\\.(write|writeln|open)/.test(reason) ? 2 : 3;
+      sharedFlags[1] = reasonCode;
       sharedFlags[2] = 1;
     } else if (typeof HOST.requestDeopt === "function") {
       HOST.requestDeopt(String(reason));
+    }
+    if (typeof HOST.scheduleCommit === "function") {
+      hostScheduleCommit();
     }
   }
 
