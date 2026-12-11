@@ -194,6 +194,9 @@ fn is_row(node: &LayoutNode<'_>) -> bool {
         _ => false,
     }
 }
+fn is_displayed(node: &LayoutNode<'_>) -> bool {
+    text(node, PropertyKey::Display) != Some("none")
+}
 fn is_column(node: &LayoutNode<'_>) -> bool {
     match node.kind {
         NodeKind::Box | NodeKind::Col | NodeKind::Form | NodeKind::Prose => true,
@@ -404,6 +407,9 @@ pub(crate) fn compute_layout_nodes(
     let mut constraints = vec![root_constraints; nodes.len()];
     for index in 0..nodes.len() {
         let parent = &nodes[index];
+        let active_children: Vec<(usize, usize)> = parent.children.iter().enumerate()
+            .filter_map(|(position, child)| is_displayed(&nodes[*child]).then_some((position, *child)))
+            .collect();
         let (pad_top, pad_right, pad_bottom, pad_left) = padding(parent);
         let child_max_w = (constraints[index].max_w - pad_left - pad_right).max(0.0);
         let child_max_h = (constraints[index].max_h - pad_top - pad_bottom).max(0.0);
@@ -426,8 +432,8 @@ pub(crate) fn compute_layout_nodes(
         // expose a definite/intrinsic base on that axis, otherwise this subset
         // cannot be measured without a speculative second layout pass.
         if parent.kind == NodeKind::Grid && !parent.children.is_empty() {
-            let columns = grid_column_count(parent, parent.children.len());
-            let rows = grid_row_count(parent, parent.children.len(), columns);
+            let columns = grid_column_count(parent, active_children.len());
+            let rows = grid_row_count(parent, active_children.len(), columns);
             let col_gap = number(parent, PropertyKey::ColumnGap)
                 .or_else(|| number(parent, PropertyKey::Gap)).unwrap_or(0.0).max(0.0);
             let row_gap = number(parent, PropertyKey::RowGap)
@@ -435,7 +441,7 @@ pub(crate) fn compute_layout_nodes(
 
             let mut max_intrinsic_width = 0.0f32;
             let mut max_intrinsic_height = 0.0f32;
-            for child in &parent.children {
+            for (_, child) in &active_children {
                 let child_node = &nodes[*child];
                 let width = number(child_node, PropertyKey::Width)
                     .or_else(|| number(child_node, PropertyKey::IntrinsicWidth))
@@ -471,14 +477,14 @@ pub(crate) fn compute_layout_nodes(
                 return Err(LayoutError::NonFiniteMeasurement);
             }
 
-            for (position, child) in parent.children.iter().enumerate() {
+            for (position, (original_position, child)) in active_children.iter().enumerate() {
                 let child_node = &nodes[*child];
                 let column = position % columns;
                 let row = (position / columns).min(rows - 1);
                 let child_align = text(child_node, PropertyKey::Align)
                     .or_else(|| text(parent, PropertyKey::Align)).unwrap_or("stretch");
                 let stretch = child_align == "stretch";
-                let child_constraints = &mut child_constraints_list[position];
+                let child_constraints = &mut child_constraints_list[*original_position];
                 if stretch && number(child_node, PropertyKey::Width).is_none() {
                     child_constraints.min_w = track_width;
                     child_constraints.max_w = track_width;
@@ -491,8 +497,8 @@ pub(crate) fn compute_layout_nodes(
             }
         }
 
-        let total_grow = parent.children.iter()
-            .map(|child| grow_weight(&nodes[*child])).sum::<f32>();
+        let total_grow = active_children.iter()
+            .map(|(_, child)| grow_weight(&nodes[*child])).sum::<f32>();
         if total_grow > 0.0 {
             let main_extent = (if row_parent {
                 number(parent, PropertyKey::Width).or_else(|| {
@@ -513,9 +519,9 @@ pub(crate) fn compute_layout_nodes(
                 (pad_top, pad_bottom)
             };
             let available = (main_extent - pad_before - pad_after
-                - main_gap * parent.children.len().saturating_sub(1) as f32).max(0.0);
-            let mut bases = Vec::with_capacity(parent.children.len());
-            for child in &parent.children {
+                - main_gap * active_children.len().saturating_sub(1) as f32).max(0.0);
+            let mut bases = Vec::with_capacity(active_children.len());
+            for (_, child) in &active_children {
                 let child_node = &nodes[*child];
                 let base = if child_node.kind == NodeKind::Spacer {
                     Some(number(child_node, PropertyKey::SpacerMin).unwrap_or(0.0))
@@ -537,12 +543,12 @@ pub(crate) fn compute_layout_nodes(
             if !free.is_finite() || free < -0.001 {
                 return Err(LayoutError::UnsupportedGrow);
             }
-            for (position, child) in parent.children.iter().enumerate() {
+            for (position, (original_position, child)) in active_children.iter().enumerate() {
                 let weight = grow_weight(&nodes[*child]);
                 if weight == 0.0 { continue; }
                 let target = bases[position] + free.max(0.0) * weight / total_grow;
                 let target = if target.is_finite() { target } else { return Err(LayoutError::NonFiniteMeasurement); };
-                let child_constraints = &mut child_constraints_list[position];
+                let child_constraints = &mut child_constraints_list[*original_position];
                 if row_parent {
                     child_constraints.min_w = target;
                     child_constraints.max_w = target;
@@ -556,6 +562,7 @@ pub(crate) fn compute_layout_nodes(
         // Definite cross-axis sizes are also passed down before measurement;
         // the size-up pass never mutates a child's measured size.
         for (position, child) in parent.children.iter().enumerate() {
+            if !is_displayed(&nodes[*child]) { continue; }
             let child_node = &nodes[*child];
             let child_align = text(child_node, PropertyKey::Align)
                 .or_else(|| text(parent, PropertyKey::Align)).unwrap_or("stretch");
@@ -584,8 +591,14 @@ pub(crate) fn compute_layout_nodes(
 
     for index in (0..nodes.len()).rev() {
         let node = &nodes[index];
+        if !is_displayed(node) {
+            sizes[index] = (0.0, 0.0);
+            boxes[index] = LayoutBox { node_index: index, x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
+            continue;
+        }
         let (pad_top, pad_right, pad_bottom, pad_left) = padding(node);
-        let children = &node.children;
+        let children: Vec<&usize> = node.children.iter()
+            .filter(|child| is_displayed(&nodes[**child])).collect();
         let row = is_row(node);
         let column = is_column(node);
         let is_grid = node.kind == NodeKind::Grid;
