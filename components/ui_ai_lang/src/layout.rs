@@ -756,7 +756,7 @@ pub(crate) fn compute_layout_nodes(
             let parent_align = text(node, PropertyKey::Align).unwrap_or("stretch");
             let mut cursor = leading;
 
-            for child in children {
+            for child in &children {
                 let (child_width, child_height) = sizes[*child];
                 let child_align = text(&nodes[*child], PropertyKey::Align).unwrap_or(parent_align);
                 let cross_limit = if row { height - vertical_padding } else { width - horizontal_padding };
@@ -794,7 +794,7 @@ pub(crate) fn compute_layout_nodes(
             let offset_y = if is_pin {
                 number(node, PropertyKey::OffsetY).unwrap_or(tuple_offset_y)
             } else { 0.0 };
-            for child in children {
+            for child in &children {
                 let (child_width, child_height) = sizes[*child];
                 let free_x = (width - horizontal_padding - child_width).max(0.0);
                 let free_y = (height - vertical_padding - child_height).max(0.0);
