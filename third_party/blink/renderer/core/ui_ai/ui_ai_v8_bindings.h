@@ -94,6 +94,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   static void GetTextCallback(const v8::FunctionCallbackInfo<v8::Value>&);
   static void GetValueCallback(const v8::FunctionCallbackInfo<v8::Value>&);
   static void GetAttributeCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void GetPropertyCallback(const v8::FunctionCallbackInfo<v8::Value>&);
   static void HasClassCallback(const v8::FunctionCallbackInfo<v8::Value>&);
   static void QueueTextCallback(const v8::FunctionCallbackInfo<v8::Value>&);
   static void QueueValueCallback(const v8::FunctionCallbackInfo<v8::Value>&);
