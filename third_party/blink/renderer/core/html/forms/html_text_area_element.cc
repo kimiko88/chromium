@@ -26,6 +26,8 @@
 
 #include "third_party/blink/renderer/core/html/forms/html_text_area_element.h"
 
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+
 #include <utility>
 
 #include "base/no_destructor.h"
@@ -679,10 +681,24 @@ void HTMLTextAreaElement::SetValueCommon(const String& new_value,
       break;
 
     case TextFieldEventBehavior::kDispatchInputEvent:
+      if (LocalDOMWindow* window = GetDocument().domWindow()) {
+        if (UiAiDocumentRuntime* runtime =
+                UiAiDocumentRuntime::FromIfExists(*window);
+            runtime && runtime->IsActive()) {
+          runtime->DispatchInputForLegacyId(GetIdAttribute(), value_);
+        }
+      }
       DispatchInputEvent();
       break;
 
     case TextFieldEventBehavior::kDispatchInputAndChangeEvent:
+      if (LocalDOMWindow* window = GetDocument().domWindow()) {
+        if (UiAiDocumentRuntime* runtime =
+                UiAiDocumentRuntime::FromIfExists(*window);
+            runtime && runtime->IsActive()) {
+          runtime->DispatchInputForLegacyId(GetIdAttribute(), value_);
+        }
+      }
       DispatchInputEvent();
       DispatchFormControlChangeEvent();
       break;
