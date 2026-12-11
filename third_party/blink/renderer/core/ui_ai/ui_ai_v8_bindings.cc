@@ -103,6 +103,10 @@ UiAiV8Bindings::~UiAiV8Bindings() {
 bool UiAiV8Bindings::Install(const String& legacy_dom_shim_source) {
   if (!script_state_ || script_state_->ContextIsEmpty())
     return false;
+  // A ForceDeopt result is not a partially successful UI-AI scene. Keep the
+  // original Blink document and its native DOM/event path active.
+  if (is_legacy_page_ && RequiresBlinkFallback())
+    return false;
 
   ScriptState::Scope scope(script_state_);
   v8::Isolate* isolate = script_state_->GetIsolate();
@@ -255,8 +259,8 @@ void UiAiV8Bindings::DispatchInputEvent(uint32_t node_idx,
   if (!script_state_)
     return;
   ScriptState::Scope scope(script_state_);
-  ui_ai::runtime_dispatch_input(*runtime_, node_idx,
-                                ToRustStr(value.Utf8().data()));
+  const std::string utf8 = value.Utf8();
+  ui_ai::runtime_dispatch_input(*runtime_, node_idx, ToRustStr(utf8));
   commit_scheduled_ = true;
   ScheduleFrameCommit();
 }
@@ -266,8 +270,8 @@ void UiAiV8Bindings::DispatchChangeEvent(uint32_t node_idx,
   if (!script_state_)
     return;
   ScriptState::Scope scope(script_state_);
-  ui_ai::runtime_dispatch_change(*runtime_, node_idx,
-                                 ToRustStr(value.Utf8().data()));
+  const std::string utf8 = value.Utf8();
+  ui_ai::runtime_dispatch_change(*runtime_, node_idx, ToRustStr(utf8));
   commit_scheduled_ = true;
   ScheduleFrameCommit();
 }
