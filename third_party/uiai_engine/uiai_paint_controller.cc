@@ -151,11 +151,11 @@ class CanvasStateStack final {
   std::vector<uint16_t> stack_;
 };
 
-void ShapeAndDrawText(SkCanvas* canvas,
+bool ShapeAndDrawText(SkCanvas* canvas,
                       const DecodedOp& op,
                       const std::string& text) {
   if (text.empty())
-    return;
+    return true;
 
   auto font_collection = sk_make_sp<skia::textlayout::FontCollection>();
   font_collection->setDefaultFontManager(SkFontMgr::RefDefault());
@@ -166,7 +166,7 @@ void ShapeAndDrawText(SkCanvas* canvas,
       skia::textlayout::ParagraphBuilder::make(paragraph_style,
                                                font_collection);
   if (!builder)
-    return;
+    return false;
   skia::textlayout::TextStyle text_style;
   text_style.setFontSize(op.values[0] > 0.0f ? op.values[0] : 16.0f);
   text_style.setColor(ToSkColor(op.color));
@@ -176,9 +176,10 @@ void ShapeAndDrawText(SkCanvas* canvas,
 
   std::unique_ptr<skia::textlayout::Paragraph> paragraph = builder->Build();
   if (!paragraph)
-    return;
+    return false;
   paragraph->layout(std::max(0.0f, op.bounds[2]));
   paragraph->paint(canvas, op.bounds[0], op.bounds[1]);
+  return true;
 }
 
 }  // namespace
@@ -187,7 +188,8 @@ bool UiaiPaintController::Replay(
     base::span<const uint8_t> op_bytes,
     base::span<const uint8_t> data,
     SkCanvas* canvas,
-    const ImageResolver& image_resolver) const {
+    const ImageResolver& image_resolver,
+    bool require_complete_output) const {
   if (!canvas || op_bytes.size() % kPaintOpRecordSize != 0)
     return false;
 
@@ -250,15 +252,24 @@ bool UiaiPaintController::Replay(
         break;
       }
       case 6:  // DrawTextRun; SkParagraph performs shaping and line breaking.
-        ShapeAndDrawText(canvas, op, Payload(data, op));
+        if (!ShapeAndDrawText(canvas, op, Payload(data, op)) &&
+            require_complete_output) {
+          return false;
+        }
         break;
       case 7: {  // DrawImage
-        if (!image_resolver)
+        if (!image_resolver) {
+          if (require_complete_output)
+            return false;
           break;
-        sk_sp<SkImage> image = image_resolver.Run(Payload(data, op));
-        if (image) {
-          canvas->drawImageRect(image, bounds, SkSamplingOptions(), &paint);
         }
+        sk_sp<SkImage> image = image_resolver.Run(Payload(data, op));
+        if (!image) {
+          if (require_complete_output)
+            return false;
+          break;
+        }
+        canvas->drawImageRect(image, bounds, SkSamplingOptions(), &paint);
         break;
       }
       case 8: {  // PushLayer
@@ -295,10 +306,9 @@ bool UiaiPaintController::Replay(
         ++save_depth;
         break;
       }
-      case 14: {  // BackdropBlur is promoted to a compositor render-surface
-                 // effect by the cc adapter. A standalone canvas/PDF replay
-                 // cannot sample the already-painted backdrop safely, so it
-                 // preserves stack balance and leaves the effect to that path.
+      case 14: {  // BackdropBlur requires a compositor render surface.
+        if (require_complete_output)
+          return false;
         break;
       }
       default:
