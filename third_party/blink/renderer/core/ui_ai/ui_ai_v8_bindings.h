@@ -91,6 +91,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   void DispatchInputEvent(uint32_t node_idx, const String& value);
   void DispatchChangeEvent(uint32_t node_idx, const String& value);
   void DispatchSubmit(uint32_t node_idx);
+  bool ValidateAutofillTargets(base::span<const uint32_t> node_indices) const;
 
   bool RequiresBlinkFallback() const;
   bool UpdateViewportConstraints(float width, float height);
