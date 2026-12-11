@@ -414,6 +414,7 @@ fn emit_draw_ops(
     if let Some(shadow) = string(view, index, PropertyKey::Shadow) {
         let (offset, len) = stream.append_data(shadow.as_bytes())?;
         let mut op = PaintOp::new(PaintOpCode::DrawDropShadow);
+        op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
         op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
         op.color = 0x66000000;
         op.data_offset = offset;
