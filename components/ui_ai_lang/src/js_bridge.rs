@@ -94,7 +94,7 @@ pub struct DynamicPatch {
     pub text: Option<String>,
     pub value: Option<String>,
     pub properties: BTreeMap<PropertyKey, PropertyValue>,
-    pub classes: BTreeSet<String>,
+    pub classes: BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -444,21 +444,24 @@ impl RuntimeState {
 
     pub fn get_property(&self, node_idx: usize, key: PropertyKey) -> Option<&PropertyValue> {
         self.dynamic_patches.get(node_idx).and_then(|patch| patch.properties.get(&key))
-            .or_else(|| resolved_nodes(&self.resolved).get(node_idx)
+            .or_else(|| resolved_node_at(&self.resolved, node_idx)
                 .and_then(|node| node.props.iter().rev().find(|property| property.key == key))
                 .map(|property| &property.value))
     }
 
     pub fn has_class(&self, node_idx: usize, class_name: &str) -> bool {
-        if self.dynamic_patches.get(node_idx).is_some_and(|patch| patch.classes.contains(class_name)) {
-            return true;
+        if let Some(value) = self.dynamic_patches.get(node_idx)
+            .and_then(|patch| patch.classes.get(class_name)) {
+            return *value;
         }
         let Some(node) = self.nodes.get(node_idx) else { return false; };
-        let Some(signal) = node.condition_signals.get(&format!("class:{class_name}")) else {
-            return false;
-        };
-        self.signals.get(*signal as usize)
-            .is_some_and(|slot| slot.signal.kind == SignalKind::Bool && slot.signal.current_value != 0.0)
+        if let Some(signal) = node.condition_signals.get(&format!("class:{class_name}")) {
+            return self.signals.get(*signal as usize)
+                .is_some_and(|slot| slot.signal.kind == SignalKind::Bool && slot.signal.current_value != 0.0);
+        }
+        node.legacy_attributes.iter().find_map(|(name, value)|
+            (name == "class").then_some(value.split_whitespace().any(|entry| entry == class_name)))
+            .unwrap_or(false)
     }
 
     pub fn find_legacy_attribute_values(&self, name: &str) -> Vec<usize> {
@@ -614,8 +617,7 @@ impl RuntimeState {
                             .map(|slot| slot.signal.current_value != 0.0)
                             .unwrap_or_else(|| patch.classes.contains(&class_name));
                         let enabled = force.unwrap_or(!enabled_now);
-                        if enabled { patch.classes.insert(class_name.clone()); }
-                        else { patch.classes.remove(&class_name); }
+                        patch.classes.insert(class_name.clone(), enabled);
                         changed_nodes.insert(target);
                     }
 
