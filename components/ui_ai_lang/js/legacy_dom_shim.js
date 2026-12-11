@@ -260,7 +260,7 @@
   }
 
   function parseCssLength(value) {
-    const match = /^\\s*(-?(?:\\d+\\.?\\d*|\\.\\d+))(?:px|dp|dip)?\\s*$/.exec(String(value));
+    const match = /^\s*(-?(?:\d+\.?\d*|\.\d+))(?:px|dp|dip)?\s*$/.exec(String(value));
     if (!match) throw new TypeError("Only finite px-like transform lengths are supported by the UI-AI shim.");
     const number = Number(match[1]);
     if (!Number.isFinite(number)) throw new TypeError("Non-finite transform component.");
@@ -276,7 +276,7 @@
       hostQueueProperty(nodeIdx, "scale", 1);
       return;
     }
-    const expression = /([a-zA-Z]+)\\(([^)]*)\\)/g;
+    const expression = /([a-zA-Z]+)\(([^)]*)\)/g;
     let match;
     let consumed = "";
     let found = false;
@@ -300,7 +300,7 @@
           hostQueueProperty(nodeIdx, "scale", Number(args[0]));
           break;
         case "rotate": {
-          const angle = /^(-?(?:\\d+\\.?\\d*|\\.\\d+))(deg|rad|turn)$/.exec(args[0] || "");
+          const angle = /^(-?(?:\d+\.?\d*|\.\d+))(deg|rad|turn)$/.exec(args[0] || "");
           if (!angle) throw new TypeError("rotate() requires deg, rad or turn.");
           let degrees = Number(angle[1]);
           if (angle[2] === "rad") degrees = degrees * 180 / Math.PI;
@@ -312,7 +312,7 @@
           throw new TypeError("Unsupported CSS transform function in UI-AI shim: " + operation);
       }
     }
-    if (!found || value.replace(/\\s/g, "") !== consumed.replace(/\\s/g, "")) {
+    if (!found || value.replace(/\s/g, "") !== consumed.replace(/\s/g, "")) {
       throw new TypeError("Unsupported CSS transform syntax. Use translate(), translateX/Y(), scale() or rotate().");
     }
   }
@@ -608,8 +608,8 @@
             documentListeners.set(token, { eventType, callback, unsubscribe, options });
             return;
           }
-          // Unsupported event types are deliberately not routed through the
-          // legacy facade. They remain handled by Blink's normal event path.
+          // Event types outside the compatibility subset remain Blink events.
+          return originalAddEventListener(type, callback, options);
         },
       });
     }
