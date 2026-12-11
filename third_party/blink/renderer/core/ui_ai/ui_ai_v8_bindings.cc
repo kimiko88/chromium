@@ -331,6 +331,19 @@ void UiAiV8Bindings::DispatchSubmit(uint32_t node_idx) {
   ScheduleFrameCommit();
 }
 
+bool UiAiV8Bindings::ValidateAutofillTargets(
+    base::span<const uint32_t> node_indices) const {
+  if (RequiresBlinkFallback())
+    return false;
+  try {
+    return ui_ai::runtime_validate_autofill_targets(
+        *runtime_,
+        rust::Slice<const uint32_t>(node_indices.data(), node_indices.size()));
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 bool UiAiV8Bindings::RequiresBlinkFallback() const {
   return deopt_requested_ || ui_ai::runtime_requires_blink_fallback(*runtime_);
 }
