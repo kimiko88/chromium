@@ -43,6 +43,7 @@ source_set("uiai_paint_controller") {
     "//base",
     "//cc",
     "//skia",
+    "//ui/gfx/geometry",
   ]
 }
 
