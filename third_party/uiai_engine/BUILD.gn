@@ -38,6 +38,7 @@ source_set("uiai_paint_controller") {
   ]
   deps = [
     "//base",
+    "//cc",
     "//skia",
   ]
 }
