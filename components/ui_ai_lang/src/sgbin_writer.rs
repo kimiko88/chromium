@@ -442,6 +442,26 @@ mod tests {
     }
 
     #[test]
+    fn string_signal_values_roundtrip_through_a_versioned_stringpool_descriptor() {
+        let document = ResolvedDocument {
+            root: SceneNode::new(NodeKind::Col),
+            theme: Vec::new(),
+            signals: vec![crate::Signal {
+                kind: crate::SignalKind::String,
+                easing: crate::EasingFunction::Linear,
+                source_signal: 0,
+                params: [0.0; 3],
+                current_value: 0.0,
+                string_value: Some("hello · UI-AI".into()),
+            }],
+        };
+        let bytes = write_sgbin(&document).expect("write string signal");
+        let view = crate::sgbin::SceneGraphView::parse_zero_copy(&bytes).expect("parse string signal");
+        assert_eq!(view.signals()[0].kind, 3);
+        assert_eq!(view.signals()[0].string_value, Some("hello · UI-AI"));
+    }
+
+    #[test]
     fn boolean_signal_preserves_the_conditional_property_value() {
         let mut root = SceneNode::new(NodeKind::Box);
         root.set_property(Property {
