@@ -114,7 +114,7 @@ class UiAiDocumentHost final {
   base::FilePath SnapshotPath(const std::string& partition_key,
                               const std::string& pathname) const;
 
-  std::unique_ptr<EngineHost> engine_host_;
+  rust::Box<EngineHost> engine_host_;
   base::FilePath policy_cache_path_;
   base::FilePath snapshot_directory_;
   std::unique_ptr<base::MemoryMappedFile> mapped_snapshot_;
