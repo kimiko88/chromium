@@ -417,6 +417,98 @@ std::optional<std::string> UiAiV8Bindings::BuildAutofillFormsJson() const {
   }
 }
 
+std::optional<std::string> UiAiV8Bindings::FindTextMatchesJson(
+    const String& query,
+    bool case_sensitive) const {
+  if (RequiresBlinkFallback())
+    return std::nullopt;
+  try {
+    const std::string utf8 = query.Utf8();
+    return FromRustString(ui_ai::runtime_find_text(
+        *runtime_, ToRustStr(utf8), case_sensitive));
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
+String UiAiV8Bindings::CopySelectedText(float start_x,
+                                        float start_y,
+                                        float end_x,
+                                        float end_y) const {
+  if (RequiresBlinkFallback() ||
+      !std::isfinite(start_x) || !std::isfinite(start_y) ||
+      !std::isfinite(end_x) || !std::isfinite(end_y)) {
+    return String();
+  }
+  try {
+    return String::FromUtf8(FromRustString(ui_ai::runtime_copy_selection(
+        *runtime_, start_x, start_y, end_x, end_y)));
+  } catch (const std::exception&) {
+    return String();
+  }
+}
+
+std::optional<std::string>
+UiAiV8Bindings::ExtractTranslatableUnitsJson() const {
+  if (RequiresBlinkFallback())
+    return std::nullopt;
+  try {
+    return FromRustString(
+        ui_ai::runtime_translatable_units_json(*runtime_));
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
+bool UiAiV8Bindings::QueueTranslations(
+    base::span<const uint32_t> node_indices,
+    base::span<const String> translated_text) {
+  if (RequiresBlinkFallback() ||
+      node_indices.size() != translated_text.size() ||
+      !text_measure_) {
+    return false;
+  }
+
+  std::string packed_utf8;
+  std::vector<uint32_t> byte_offsets;
+  byte_offsets.reserve(translated_text.size() + 1);
+  byte_offsets.push_back(0);
+
+  try {
+    for (size_t index = 0; index < translated_text.size(); ++index) {
+      const uint32_t node_idx = node_indices[index];
+      const String& text = translated_text[index];
+      std::optional<gfx::SizeF> metrics = text_measure_.Run(node_idx, text);
+      if (!metrics || !std::isfinite(metrics->width()) ||
+          !std::isfinite(metrics->height()) || metrics->width() < 0.0f ||
+          metrics->height() < 0.0f) {
+        return false;
+      }
+
+      std::string utf8 = text.Utf8();
+      if (utf8.size() >
+          std::numeric_limits<uint32_t>::max() - packed_utf8.size()) {
+        return false;
+      }
+      packed_utf8.append(utf8);
+      byte_offsets.push_back(static_cast<uint32_t>(packed_utf8.size()));
+      ui_ai::runtime_set_text_metrics(
+          *runtime_, node_idx, metrics->width(), metrics->height());
+    }
+
+    ui_ai::runtime_queue_translations(
+        *runtime_,
+        rust::Slice<const uint32_t>(node_indices.data(), node_indices.size()),
+        ToRustStr(packed_utf8),
+        rust::Slice<const uint32_t>(byte_offsets.data(), byte_offsets.size()));
+    commit_scheduled_ = true;
+    ScheduleFrameCommit();
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 std::optional<ui_ai::RuntimeCdpResult> UiAiV8Bindings::HandleCdpCommand(
     const std::string& method,
     const std::string& params_json) {
