@@ -110,6 +110,46 @@ TEST(UiaiPaintControllerTest, ProducesNonEmptyNativePdf) {
   EXPECT_EQ(std::string(pdf.begin(), pdf.begin() + 4), "%PDF");
 }
 
+TEST(UiaiPaintControllerTest, ReplaysOnePaintStreamAcrossMultiplePdfPages) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  const std::array<float, 4> card = {4, 4, 32, 24};
+  AppendOp(&operations, 1, card, EmptyValues(), 0x336699ff);
+
+  const std::vector<uint8_t> one_page =
+      controller.RenderToSkPdf(operations, {}, 120.0f, 80.0f,
+                               /*content_height_css_px=*/60.0f);
+  const std::vector<uint8_t> three_pages =
+      controller.RenderToSkPdf(operations, {}, 120.0f, 80.0f,
+                               /*content_height_css_px=*/240.0f);
+  ASSERT_FALSE(one_page.empty());
+  ASSERT_FALSE(three_pages.empty());
+  EXPECT_GT(three_pages.size(), one_page.size());
+  EXPECT_EQ(std::string(three_pages.begin(), three_pages.begin() + 4), "%PDF");
+}
+
+TEST(UiaiDocumentHostTest, PdfUsesTheFullHybridDocumentHeight) {
+  base::ScopedTempDir temporary_directory;
+  ASSERT_TRUE(temporary_directory.CreateUniqueTempDir());
+  uiai::UiAiDocumentHost host(
+      temporary_directory.GetPath().AppendASCII("policy.cache"),
+      temporary_directory.GetPath().AppendASCII("snapshots"));
+
+  std::vector<uint8_t> sgbin;
+  constexpr char kLongDocument[] = R"(
+    col(id: "root", w: 160px, h: 300px, pad: 8px) {
+      box(id: "page-content", w: 144px, h: 280px, bg: #336699) {}
+    }
+  )";
+  ASSERT_TRUE(host.CompileNativeSource(kLongDocument, &sgbin));
+  const std::vector<uint8_t> pdf =
+      host.RenderToSkPdf(sgbin, /*page_width_pt=*/120.0f,
+                         /*page_height_pt=*/80.0f);
+  ASSERT_GT(pdf.size(), 4u);
+  EXPECT_EQ(std::string(pdf.begin(), pdf.begin() + 4), "%PDF");
+  EXPECT_EQ(host.layout_invocations_for_testing(), 1u);
+}
+
 TEST(UiaiDocumentHostTest, AT01AT02CompositorOnlyFrameSkipsLayout) {
   base::ScopedTempDir temporary_directory;
   ASSERT_TRUE(temporary_directory.CreateUniqueTempDir());
