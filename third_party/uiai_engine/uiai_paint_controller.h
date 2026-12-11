@@ -1,0 +1,49 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef THIRD_PARTY_UIAI_ENGINE_UIAI_PAINT_CONTROLLER_H_
+#define THIRD_PARTY_UIAI_ENGINE_UIAI_PAINT_CONTROLLER_H_
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "base/containers/span.h"
+#include "base/functional/callback.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkImage.h"
+
+class SkData;
+
+namespace uiai {
+
+class UiaiPaintController final {
+ public:
+  using ImageResolver =
+      base::RepeatingCallback<sk_sp<SkImage>(const std::string& source)>;
+
+  static constexpr size_t kPaintOpRecordSize = 100;
+
+  // Replays the fixed-width little-endian PaintOp stream. Text is shaped by
+  // SkParagraph (HarfBuzz-backed in Chromium's Skia build); images are resolved
+  // through the current storage/network partition's image provider.
+  bool Replay(base::span<const uint8_t> op_bytes,
+              base::span<const uint8_t> data,
+              SkCanvas* canvas,
+              const ImageResolver& image_resolver = ImageResolver()) const;
+
+  // Exports the same operation stream to a native PDF page. The caller must
+  // request a page-constrained PaintOp stream from the Rust hybrid layout
+  // entry point before calling this method.
+  std::vector<uint8_t> RenderToSkPdf(
+      base::span<const uint8_t> op_bytes,
+      base::span<const uint8_t> data,
+      float page_width_pt,
+      float page_height_pt,
+      const ImageResolver& image_resolver = ImageResolver()) const;
+};
+
+}  // namespace uiai
+
+#endif  // THIRD_PARTY_UIAI_ENGINE_UIAI_PAINT_CONTROLLER_H_
