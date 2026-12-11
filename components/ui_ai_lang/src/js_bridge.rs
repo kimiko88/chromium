@@ -497,6 +497,98 @@ impl RuntimeState {
     /// patches are applied to a temporary document, while current signal
     /// slots are copied into its signal table. The already committed layout
     /// is reused, so compositor-only updates do not trigger another layout.
+    /// Materialize the committed runtime state as a detached ResolvedDocument.
+    ///
+    /// The SGBIN baseline remains immutable. Dynamic text, value/property and
+    /// class patches are applied to a temporary tree in preorder; current
+    /// SignalSlot values replace their baseline signal records. The returned
+    /// document is safe to consume from accessibility, Autofill and DevTools
+    /// projections without constructing a Blink DOM.
+    pub fn effective_document(&self) -> Result<ResolvedDocument, RuntimeError> {
+        fn apply_patches(
+            node: &mut SceneNode,
+            patches: &DynamicPatchTable,
+            next_index: &mut usize,
+        ) {
+            let node_index = *next_index;
+            *next_index += 1;
+
+            if let Some(patch) = patches.get(node_index) {
+                if let Some(text) = &patch.text {
+                    node.payload = Some(text.clone());
+                }
+                for (key, value) in &patch.properties {
+                    node.set_property(Property::literal(*key, value.clone()));
+                }
+
+                if !patch.classes.is_empty() {
+                    let mut class_names = BTreeSet::<String>::new();
+                    let mut class_property_index = None;
+                    for (property_index, property) in node.props.iter().enumerate() {
+                        if property.key != PropertyKey::LegacyAttribute {
+                            continue;
+                        }
+                        if let PropertyValue::String(attribute) = &property.value {
+                            if let Some(value) = attribute.strip_prefix("class=") {
+                                class_property_index = Some(property_index);
+                                class_names.extend(
+                                    value.split_whitespace().map(str::to_owned),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    for (class_name, enabled) in &patch.classes {
+                        if *enabled {
+                            class_names.insert(class_name.clone());
+                        } else {
+                            class_names.remove(class_name);
+                        }
+                    }
+                    let attribute = PropertyValue::String(format!(
+                        "class={}",
+                        class_names.into_iter().collect::<Vec<_>>().join(" "),
+                    ));
+                    if let Some(property_index) = class_property_index {
+                        node.props[property_index].value = attribute;
+                    } else if let PropertyValue::String(value) = attribute {
+                        node.set_property(Property::literal(
+                            PropertyKey::LegacyAttribute,
+                            PropertyValue::String(value),
+                        ));
+                    }
+                }
+            }
+
+            for child in &mut node.children {
+                apply_patches(child, patches, next_index);
+            }
+        }
+
+        let mut effective = self.resolved.clone();
+        let mut next_index = 0usize;
+        apply_patches(
+            &mut effective.root,
+            &self.dynamic_patches,
+            &mut next_index,
+        );
+
+        if effective.signals.len() != self.signals.len() {
+            return Err(RuntimeError::InvalidSgbin(
+                "runtime signal table no longer matches the resolved scene".into(),
+            ));
+        }
+        for (document_signal, runtime_signal) in
+            effective.signals.iter_mut().zip(self.signals.iter())
+        {
+            *document_signal = runtime_signal.signal.clone();
+        }
+        effective
+            .validate()
+            .map_err(|error| RuntimeError::InvalidSgbin(format!("{error:?}")))?;
+        Ok(effective)
+    }
+
     pub fn emit_paint_stream(&self) -> Result<PaintStream, RuntimeError> {
         fn apply_patches(
             node: &mut SceneNode,
