@@ -10,7 +10,9 @@ use ui_ai_lang::html_css_converter::{
 use ui_ai_lang::hybrid_scene::HybridScene;
 use ui_ai_lang::js_bridge::RuntimeState;
 use ui_ai_lang::layout::{compute_layout, Constraints};
-use ui_ai_lang::projections::{apply_autofill_values, ProjectionSnapshot};
+use ui_ai_lang::projections::{
+    apply_autofill_values, queue_autofill_values, ProjectionSnapshot,
+};
 use ui_ai_lang::sgbin::SceneGraphView;
 use ui_ai_lang::sgbin_writer::write_sgbin;
 
@@ -154,6 +156,17 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     assert!(login.fields[..2].iter().all(|field| field.required));
     assert_eq!(login.fields[0].autocomplete_attribute, "username");
     assert_eq!(login.fields[1].autocomplete_attribute, "current-password");
+
+    let duplicate_target = login.fields[0].node_idx;
+    assert!(queue_autofill_values(
+        &mut runtime,
+        &[
+            (duplicate_target, "first".to_owned()),
+            (duplicate_target, "second".to_owned()),
+        ],
+    ).is_err());
+    assert!(runtime.drain_events().is_empty(),
+        "a rejected Autofill batch must not enqueue partial input events");
 
     let autofill = login.fields.iter().filter_map(|field| {
         let value = match field.name.as_str() {
