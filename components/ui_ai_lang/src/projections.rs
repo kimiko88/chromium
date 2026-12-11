@@ -341,8 +341,7 @@ impl ProjectionSnapshot {
                     .unwrap_or_else(|| source.clone())
             })
             .collect::<Vec<_>>();
-        let mut flat_text = FlatTextIndex::from_nodes(&nodes);
-        flat_text.rebuild_text();
+        let flat_text = FlatTextIndex::from_nodes(&nodes);
 
         Ok(Self {
             nodes,
@@ -1169,21 +1168,46 @@ pub struct FlatTextIndex {
 
 impl FlatTextIndex {
     fn from_nodes(nodes: &[ProjectedNode]) -> Self {
-        let mut leaves = Vec::new();
+        let mut index = Self::default();
+        let mut previous_block: Option<u32> = None;
+        let mut previous_span: Option<usize> = None;
+
+        // Nodes are already in preorder. Build the contiguous UTF-8 buffer,
+        // span table and geometry index together in this one traversal.
         for node in nodes.iter().filter(|node| node.is_text_leaf()) {
             let block_owner = nearest_block_owner(nodes, node.node_idx);
-            leaves.push(TextLeaf {
+            if previous_block.is_some_and(|previous| previous != block_owner) {
+                if let Some(span_index) = previous_span {
+                    index.spans[span_index].is_block_boundary = true;
+                    index.full_text.push('\n');
+                }
+            }
+
+            let text = node.payload.clone().unwrap_or_default();
+            if text.is_empty() {
+                previous_block = Some(block_owner);
+                continue;
+            }
+
+            let byte_start = index.full_text.len();
+            index.full_text.push_str(&text);
+            let byte_end = index.full_text.len();
+            index.spans.push(TextNodeSpan {
+                byte_start,
+                byte_end,
                 node_idx: node.node_idx,
-                text: node.payload.clone().unwrap_or_default(),
+                is_block_boundary: false,
+            });
+            index.leaves.push(TextLeaf {
+                node_idx: node.node_idx,
+                text,
                 bounds: node.absolute_bounds,
                 block_owner,
             });
+            previous_block = Some(block_owner);
+            previous_span = Some(index.spans.len() - 1);
         }
-        Self {
-            full_text: String::new(),
-            spans: Vec::new(),
-            leaves,
-        }
+        index
     }
 
     fn rebuild_text(&mut self) {
@@ -1194,21 +1218,21 @@ impl FlatTextIndex {
             if leaf.text.is_empty() {
                 continue;
             }
+            if index > 0 && self.leaves[index - 1].block_owner != leaf.block_owner {
+                if let Some(previous_span) = self.spans.last_mut() {
+                    previous_span.is_block_boundary = true;
+                }
+                self.full_text.push('\n');
+            }
             let byte_start = self.full_text.len();
             self.full_text.push_str(&leaf.text);
             let byte_end = self.full_text.len();
-            let is_block_boundary = self.leaves.get(index + 1).is_some_and(|next| {
-                leaf.block_owner != next.block_owner
-            });
             self.spans.push(TextNodeSpan {
                 byte_start,
                 byte_end,
                 node_idx: leaf.node_idx,
-                is_block_boundary,
+                is_block_boundary: false,
             });
-            if is_block_boundary {
-                self.full_text.push('\n');
-            }
         }
     }
 
