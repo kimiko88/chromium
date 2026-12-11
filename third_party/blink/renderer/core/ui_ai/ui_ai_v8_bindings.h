@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 
+#include "base/containers/span.h"
 #include "base/functional/callback.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
