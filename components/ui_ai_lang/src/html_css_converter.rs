@@ -664,8 +664,15 @@ fn apply_state_styles(
     style: &ResolvedStyle,
     ctx: &mut ConversionContext<'_>,
 ) {
+    // IDs and names are stable across re-conversion. For anonymous elements,
+    // the current signal count provides a deterministic per-node discriminator
+    // because convert_node visits the legacy tree in preorder.
+    let identity = node.id.clone()
+        .or_else(|| node.attributes.get("name").cloned())
+        .unwrap_or_else(|| format!("{}:{}", node.tag, ctx.state_signals.len()));
+
     for (state, declarations) in &style.pseudo {
-        let key = format!("pseudo:{}:{}", state.source_name(), node.id.as_deref().unwrap_or(&node.tag));
+        let key = format!("pseudo:{}:{identity}", state.source_name());
         let signal = ctx.state_signal(key, pseudo_current(node, *state));
         scene_node.props.push(Property {
             key: PropertyKey::Condition,
@@ -681,11 +688,35 @@ fn apply_state_styles(
             }
         }
     }
+
+    // Accessibility and Autofill need these current states even if no CSS
+    // selector references them. They remain SignalTable entries; this does not
+    // synthesize DOM nodes or add visual styling.
+    for state in [
+        PseudoState::Disabled,
+        PseudoState::Focus,
+        PseudoState::Checked,
+        PseudoState::Invalid,
+    ] {
+        if style.pseudo.contains_key(&state) {
+            continue;
+        }
+        let key = format!("pseudo:{}:{identity}", state.source_name());
+        let signal = ctx.state_signal(key, pseudo_current(node, state));
+        scene_node.props.push(Property {
+            key: PropertyKey::Condition,
+            value: PropertyValue::String(format!("{signal}:{}", state.source_name())),
+            binding: BindingMode::Literal,
+        });
+    }
+
     for (class_name, declarations) in &style.class_state {
-        let signal_key = format!("class:{}:{}", class_name, node.id.as_deref().unwrap_or(&node.tag));
+        let signal_key = format!("class:{}:{identity}", class_name);
         let signal = ctx.state_signal(signal_key, node.classes.iter().any(|value| value == class_name));
         ctx.class_state_map.bindings.push(ClassStateBinding {
-            class_name: class_name.clone(), signal_index: signal, legacy_node_id: node.id.clone(),
+            class_name: class_name.clone(),
+            signal_index: signal,
+            legacy_node_id: node.id.clone(),
         });
         scene_node.props.push(Property {
             key: PropertyKey::Condition,
