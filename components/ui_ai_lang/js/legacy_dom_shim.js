@@ -344,7 +344,7 @@
       get(_target, property) {
         if (typeof property !== "string") return undefined;
         if (typeof HOST.getProperty === "function") {
-          const key = property === "backgroundColor" ? "color" : property;
+          const key = property === "backgroundColor" ? "bg" : property;
           return HOST.getProperty(nodeIdx, key);
         }
         return undefined;
