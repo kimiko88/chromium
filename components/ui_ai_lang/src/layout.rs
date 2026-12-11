@@ -332,25 +332,24 @@ fn is_layout_property(key: PropertyKey) -> bool {
 fn layout_value_from_view_with_signals<'data>(
     view: &SceneGraphView<'data>,
     value: &PropertyValueView<'data>,
-    signal_overrides: &[(u32, f32)],
+    signal_values: &[f32],
 ) -> Result<Option<LayoutValue<'data>>, LayoutError> {
     let signal_value = |index: u32| -> Result<f32, LayoutError> {
         let signal = view.signals().get(index as usize).ok_or(LayoutError::InvalidProperty)?;
         if signal.kind != 1 && signal.kind != 2 {
             return Err(LayoutError::InvalidSignalKind);
         }
-        Ok(signal_overrides.iter().rev().find(|(candidate, _)| *candidate == index)
-            .map(|(_, value)| *value).unwrap_or(signal.current_value))
+        signal_values.get(index as usize).copied().ok_or(LayoutError::InvalidProperty)
     };
     match value {
         PropertyValueView::SignalRef(index) => Ok(Some(LayoutValue::Number(signal_value(*index)?))),
         PropertyValueView::Conditional { signal, value } => {
             if signal_value(*signal)? == 0.0 { return Ok(None); }
-            layout_value_from_view_with_signals(view, value, signal_overrides)
+            layout_value_from_view_with_signals(view, value, signal_values)
         }
         PropertyValueView::TokenRef(index) => {
             let value = view.resolve_theme_token(*index).ok_or(LayoutError::InvalidProperty)?;
-            layout_value_from_view_with_signals(view, &value, signal_overrides)
+            layout_value_from_view_with_signals(view, &value, signal_values)
         }
         _ => layout_value_from_view(view, value),
     }
@@ -380,19 +379,44 @@ pub(crate) fn compute_layout_with_overrides<'data>(
     signal_overrides: &[(u32, f32)],
     constraints: Constraints,
 ) -> Result<LayoutResult, LayoutError> {
+    // Materialize the signal values once: property binding resolution is then
+    // O(1) per reference instead of rescanning a sparse override vector.
+    let mut signal_values: Vec<f32> = view.signals().iter()
+        .map(|signal| signal.current_value).collect();
+    for (index, value) in signal_overrides {
+        let slot = signal_values.get_mut(*index as usize)
+            .ok_or(LayoutError::InvalidProperty)?;
+        if !value.is_finite() {
+            return Err(LayoutError::NonFiniteMeasurement);
+        }
+        *slot = *value;
+    }
+
+    // Bucket node-local properties once, keeping the total preprocessing
+    // O(N + P) rather than filtering all patches for every node.
+    let mut overrides_by_node: Vec<Vec<(PropertyKey, PropertyValue)>> =
+        (0..view.nodes().len()).map(|_| Vec::new()).collect();
+    for (target, key, value) in property_overrides {
+        if !is_layout_property(*key) { continue; }
+        let bucket = overrides_by_node.get_mut(*target)
+            .ok_or(LayoutError::InvalidProperty)?;
+        bucket.push((*key, value.clone()));
+    }
+
     let mut nodes = Vec::with_capacity(view.nodes().len());
     for (index, node) in view.nodes().iter().enumerate() {
         let mut props = Vec::new();
         for prop in view.properties_for(node) {
             if !is_layout_property(prop.key) { continue; }
-            let Some(value) = layout_value_from_view_with_signals(view, &prop.value, signal_overrides)? else { continue; };
+            let Some(value) = layout_value_from_view_with_signals(
+                view, &prop.value, &signal_values,
+            )? else { continue; };
             props.push(LayoutProperty { key: prop.key, value });
         }
-        for (target, key, value) in property_overrides.iter().filter(|(target, key, _)| *target == index && is_layout_property(*key)) {
+        for (key, value) in &overrides_by_node[index] {
             let Some(value) = layout_value_from_owned(view, value)? else { continue; };
             props.retain(|property| property.key != *key);
             props.push(LayoutProperty { key: *key, value });
-            let _ = target;
         }
         nodes.push(LayoutNode { kind: node.kind, props, children: node.children.clone() });
     }
