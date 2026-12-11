@@ -373,6 +373,11 @@ std::vector<uint8_t> UiaiPaintController::RenderToSkPdf(
   SkCanvas* canvas = document->beginPage(page_width_pt, page_height_pt);
   if (!canvas)
     return {};
+  // PaintOp geometry is in CSS px (96 dpi); PDF page dimensions are points
+  // (72 dpi). Keep layout coordinates in CSS px and apply the unit conversion
+  // once at the output canvas boundary.
+  constexpr float kPointsPerCssPixel = 72.0f / 96.0f;
+  canvas->scale(kPointsPerCssPixel, kPointsPerCssPixel);
   if (!Replay(op_bytes, data, canvas, image_resolver)) {
     document->close();
     return {};
