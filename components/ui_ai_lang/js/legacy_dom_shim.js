@@ -130,7 +130,7 @@
     if (nativeEvent.type === "signal") {
       const bucket = subscriptions.get(nativeEvent.name);
       if (bucket) {
-        const value = parseSignalValue(nativeEvent.value);
+        const value = uiai.signals.get(nativeEvent.name);
         for (const callback of [...bucket]) callback(value);
       }
     }
@@ -153,13 +153,6 @@
         if (event.propagationStopped) return;
       }
     }
-  }
-
-  function parseSignalValue(value) {
-    if (value === "true") return true;
-    if (value === "false") return false;
-    if (value != null && value !== "" && Number.isFinite(Number(value))) return Number(value);
-    return value;
   }
 
   hostSetEventBatchCallback((batch) => {
@@ -364,28 +357,31 @@
   }
 
   function createClassList(nodeIdx) {
+    const pending = new Map();
+    const has = (name) => pending.has(name) ? pending.get(name) : Boolean(hostHasClass(nodeIdx, name));
+    const set = (name, enabled) => {
+      pending.set(name, enabled);
+      hostQueueToggleClass(nodeIdx, name, enabled);
+    };
     return Object.freeze({
       add(...names) {
-        for (const name of names) {
-          hostQueueToggleClass(nodeIdx, String(name), true);
-        }
+        for (const name of names) set(String(name), true);
         if (names.length) scheduleCommit();
       },
       remove(...names) {
-        for (const name of names) {
-          hostQueueToggleClass(nodeIdx, String(name), false);
-        }
+        for (const name of names) set(String(name), false);
         if (names.length) scheduleCommit();
       },
       toggle(name, force) {
+        const className = String(name);
         const hasForce = arguments.length > 1;
-        const result = hasForce ? Boolean(force) : !Boolean(hostHasClass(nodeIdx, String(name)));
-        hostQueueToggleClass(nodeIdx, String(name), hasForce ? result : null);
+        const result = hasForce ? Boolean(force) : !has(className);
+        set(className, result);
         scheduleCommit();
         return result;
       },
       contains(name) {
-        return Boolean(hostHasClass(nodeIdx, String(name)));
+        return has(String(name));
       },
     });
   }
@@ -413,6 +409,10 @@
     const classList = createClassList(nodeIdx);
     const key = getNodeKey(nodeIdx, info);
     const listenerSet = new Map();
+    let pendingText;
+    let hasPendingText = false;
+    let pendingValue;
+    let hasPendingValue = false;
 
     const facade = new Proxy(Object.create(null), {
       get(_target, property) {
@@ -423,8 +423,10 @@
           case "name": return info.name == null ? "" : String(info.name);
           case "tagName": return String(info.tagName || info.tag || "div").toUpperCase();
           case "nodeName": return String(info.tagName || info.tag || "div").toUpperCase();
-          case "value": return typeof HOST.getValue === "function" ? hostGetValue(nodeIdx) : "";
-          case "textContent": return hostGetText(nodeIdx) ?? "";
+          case "value":
+            return hasPendingValue ? pendingValue : (typeof HOST.getValue === "function" ? hostGetValue(nodeIdx) : "");
+          case "textContent":
+            return hasPendingText ? pendingText : (hostGetText(nodeIdx) ?? "");
           case "innerHTML":
             unsupported("innerHTML", "Arbitrary markup must be parsed by Blink and reconverted through convert_html_fragment; this API cannot mutate the scene graph directly.");
             break;
@@ -503,11 +505,15 @@
       set(_target, property, value) {
         switch (property) {
           case "value":
-            hostQueueValue(nodeIdx, String(value));
+            pendingValue = String(value);
+            hasPendingValue = true;
+            hostQueueValue(nodeIdx, pendingValue);
             scheduleCommit();
             return true;
           case "textContent":
-            hostQueueText(nodeIdx, String(value));
+            pendingText = String(value);
+            hasPendingText = true;
+            hostQueueText(nodeIdx, pendingText);
             scheduleCommit();
             return true;
           case "innerHTML":
