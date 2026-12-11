@@ -766,6 +766,33 @@ mod tests {
     }
 
     #[test]
+    fn text_style_weight_alignment_and_line_limit_are_serialized() {
+        let mut text = SceneNode::new(NodeKind::Text).with_payload("styled text");
+        text.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(160.0)));
+        text.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(48.0)));
+        text.set_property(Property::literal(PropertyKey::FontSize, PropertyValue::F32(20.0)));
+        text.set_property(Property::literal(PropertyKey::FontWeight, PropertyValue::F32(700.0)));
+        text.set_property(Property::literal(
+            PropertyKey::TextAlign, PropertyValue::String("center".into()),
+        ));
+        text.set_property(Property::literal(PropertyKey::Lines, PropertyValue::F32(2.0)));
+
+        let bytes = write_sgbin(&ResolvedDocument::new(text)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let layout = compute_layout(&view, Constraints::default()).expect("layout");
+        let mut stream = PaintStream::default();
+        emit_paint_ops(&view, &layout, &mut stream).expect("emit");
+
+        let text_op = stream.ops.iter()
+            .find(|op| op.code() == Some(PaintOpCode::DrawTextRun))
+            .expect("text paint op");
+        assert_eq!(text_op.flags, 1); // center
+        assert_eq!(text_op.values[0], 20.0);
+        assert_eq!(text_op.values[1], 700.0);
+        assert_eq!(text_op.values[2], 2.0);
+    }
+
+    #[test]
     fn standalone_drop_shadow_is_valid_without_a_scene_node_index() {
         let mut stream = PaintStream::with_capacity(1, 0);
         stream.draw_drop_shadow(
