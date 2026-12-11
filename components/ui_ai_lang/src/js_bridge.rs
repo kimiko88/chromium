@@ -999,6 +999,39 @@ impl RuntimeState {
         Ok(())
     }
 
+    /// Update the viewport constraints without retaining stale geometry.
+    /// A size change performs exactly one layout pass and invalidates paint;
+    /// identical constraints are a no-op.
+    pub fn update_constraints(
+        &mut self,
+        constraints: Constraints,
+    ) -> Result<bool, RuntimeError> {
+        if ![
+            constraints.min_w,
+            constraints.max_w,
+            constraints.min_h,
+            constraints.max_h,
+        ].iter().all(|value| value.is_finite() && *value >= 0.0) ||
+            constraints.min_w > constraints.max_w ||
+            constraints.min_h > constraints.max_h {
+            return Err(RuntimeError::InvalidConstraints);
+        }
+        if constraints == self.constraints {
+            return Ok(false);
+        }
+
+        let previous = self.constraints;
+        self.constraints = constraints;
+        if let Err(error) = self.recompute_layout() {
+            self.constraints = previous;
+            return Err(error);
+        }
+
+        self.dirty.merge(DirtyFlag::LayoutRequired);
+        self.paint_generation = self.paint_generation.saturating_add(1);
+        Ok(true)
+    }
+
     pub fn clear_dirty(&mut self) -> DirtyFlag {
         let current = self.dirty;
         self.dirty = DirtyFlag::Clean;
@@ -1613,6 +1646,38 @@ mod tests {
         let names = names.iter().map(|(name, index)| ((*name).to_owned(), *index)).collect();
         RuntimeState::new(document, bytes, names, LegacyIdMap::new(), ClassStateMap::default(), constraints)
             .expect("runtime")
+    }
+
+    #[test]
+    fn viewport_constraint_changes_recompute_once_and_invalidate_paint() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.set_property(Property::literal(
+            PropertyKey::Width, PropertyValue::F32(80.0),
+        ));
+        root.set_property(Property::literal(
+            PropertyKey::Height, PropertyValue::F32(40.0),
+        ));
+        let mut state = runtime(
+            ResolvedDocument::new(root),
+            &[],
+            Constraints::new(0.0, 100.0, 0.0, 60.0).expect("initial constraints"),
+        );
+        let initial_layout_generation = state.layout_generation();
+        let initial_paint_generation = state.paint_generation();
+
+        let changed = state.update_constraints(
+            Constraints::new(0.0, 200.0, 0.0, 120.0).expect("resized constraints"),
+        ).expect("resize constraints");
+        assert!(changed);
+        assert_eq!(state.layout_generation(), initial_layout_generation + 1);
+        assert_eq!(state.paint_generation(), initial_paint_generation + 1);
+        assert_eq!(state.dirty_flag(), DirtyFlag::LayoutRequired);
+
+        assert!(!state.update_constraints(
+            Constraints::new(0.0, 200.0, 0.0, 120.0).expect("same constraints"),
+        ).expect("unchanged constraints"));
+        assert_eq!(state.layout_generation(), initial_layout_generation + 1);
+        assert_eq!(state.paint_generation(), initial_paint_generation + 1);
     }
 
     #[test]
