@@ -5,6 +5,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_UI_AI_UI_AI_DOCUMENT_RUNTIME_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_UI_AI_UI_AI_DOCUMENT_RUNTIME_H_
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -54,6 +55,8 @@ class CORE_EXPORT UiAiDocumentRuntime final
 
   bool IsActive() const;
   bool RequiresBlinkFallback() const;
+  std::array<uint32_t, 3> ReadSharedFlags() const;
+  void ClearDeoptFlag();
 
   void DispatchPointerEvent(float x, float y, const char* kind);
   void DispatchInputEvent(uint32_t node_idx, const String& value);
