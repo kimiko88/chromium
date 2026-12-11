@@ -3846,6 +3846,7 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
   const gfx::Rect document_bounds =
       ToPixelSnappedRect(layout_view->DocumentRect());
   if (document_bounds.x() != 0 || document_bounds.y() != 0 ||
+      document_bounds.size() != Size() ||
       document_bounds.width() > Size().width() ||
       document_bounds.height() > Size().height()) {
     remove_layer();
@@ -3853,7 +3854,11 @@ void LocalFrameView::UpdateUiAiCompositorLayer() {
   }
 
   std::optional<UiAiPaintFrame> frame = runtime->BuildPaintFrame();
-  if (!frame) {
+  if (!frame ||
+      frame->content_width < document_bounds.width() - 1.0f ||
+      frame->content_width > document_bounds.width() + 1.0f ||
+      frame->content_height < document_bounds.height() - 1.0f ||
+      frame->content_height > document_bounds.height() + 1.0f) {
     remove_layer();
     return;
   }
