@@ -612,12 +612,14 @@ impl RuntimeState {
                         .cloned().collect();
 
                     if let Some(target) = target {
-                        let patch = self.dynamic_patches.for_node_mut(target);
                         let enabled_now = class_signal.and_then(|index| self.signals.get(index as usize))
                             .map(|slot| slot.signal.current_value != 0.0)
-                            .unwrap_or_else(|| patch.classes.contains(&class_name));
+                            .unwrap_or_else(|| self.nodes[target].legacy_attributes.iter()
+                                .find_map(|(name, value)| (name == "class")
+                                    .then_some(value.split_whitespace().any(|entry| entry == class_name)))
+                                .unwrap_or(false));
                         let enabled = force.unwrap_or(!enabled_now);
-                        patch.classes.insert(class_name.clone(), enabled);
+                        self.dynamic_patches.for_node_mut(target).classes.insert(class_name.clone(), enabled);
                         changed_nodes.insert(target);
                     }
 
