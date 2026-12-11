@@ -445,7 +445,7 @@ void TextControlElement::DispatchFormControlChangeEvent() {
       if (UiAiDocumentRuntime* runtime =
               UiAiDocumentRuntime::FromIfExists(*window);
           runtime && runtime->IsActive()) {
-        runtime->DispatchChangeForLegacyId(GetIdAttribute(), Value());
+        runtime->DispatchChangeForLegacyControl(GetIdAttribute(), GetName(), Value());
       }
     }
     DispatchChangeEvent();
