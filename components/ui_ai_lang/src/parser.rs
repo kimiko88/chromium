@@ -597,11 +597,11 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
                 PropertyValue::F32(value) => value.is_finite() && *value >= 1.0 && value.fract() == 0.0,
                 _ => false,
             },
-            PropertyKey::TextAs|PropertyKey::Direction|PropertyKey::Role|PropertyKey::Anchor|
+            PropertyKey::Display|PropertyKey::TextAs|PropertyKey::Direction|PropertyKey::Role|PropertyKey::Anchor|
             PropertyKey::Fit|PropertyKey::InputKind|PropertyKey::Name|PropertyKey::Placeholder|
             PropertyKey::Alt|PropertyKey::Action|PropertyKey::Border|PropertyKey::Shadow|
             PropertyKey::PathData|PropertyKey::FormMethod|PropertyKey::Blend|
-            PropertyKey::OnClick|PropertyKey::OnHover=>
+            PropertyKey::OnClick|PropertyKey::OnHover|PropertyKey::Display=>
                 matches!(&p.value,PropertyValue::String(_)),
             _=>matches!(&p.value,PropertyValue::String(_)|PropertyValue::F32(_)|PropertyValue::Rgba(_)),
         }};
@@ -615,6 +615,7 @@ fn check_node(node:&SceneNode)->Result<(),TypeError>{
             PropertyKey::InputKind=>string_value.is_some_and(|v|["text","email","password","number","checkbox"].contains(&v)),
             PropertyKey::FormMethod=>string_value.is_some_and(|v|["get","post"].contains(&v)),
             PropertyKey::Blend=>string_value.is_some_and(|v|["normal","multiply","screen"].contains(&v)),
+            PropertyKey::Display=>string_value.is_some_and(|v|["none","block","row","col","flex","grid"].contains(&v)),
             PropertyKey::Role=>string_value.is_some_and(|v|["main","nav","header","footer","section","article","aside","list","item"].contains(&v)),
             _=>true,
         };
@@ -670,6 +671,7 @@ fn property_key(s:&str)->Option<PropertyKey>{
         "as"=>PropertyKey::TextAs,"blur_backdrop"=>PropertyKey::BackdropBlur,"method"=>PropertyKey::FormMethod,"use"=>PropertyKey::TraitUse,
         "src"=>PropertyKey::Source,"href"=>PropertyKey::Action,"offset"=>PropertyKey::Offset,"view"=>PropertyKey::View,
         "min"=>PropertyKey::SpacerMin,"blend"=>PropertyKey::Blend,"on_click"=>PropertyKey::OnClick,"on_hover"=>PropertyKey::OnHover,
+        "display"=>PropertyKey::Display,
         _=>return None,
     })
 }
