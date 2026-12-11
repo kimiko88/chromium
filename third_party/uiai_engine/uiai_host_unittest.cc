@@ -286,5 +286,16 @@ TEST(UiaiPaintControllerTest, RejectsUnbalancedAndMismatchedPushPopRecords) {
       {}, surface->getCanvas()));
 }
 
+TEST(UiaiPaintControllerTest, RejectsPaintOpPayloadOutsideDataArena) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  AppendOp(&operations, 5, {0, 0, 16, 16}, EmptyValues(),
+           0x000000ff, /*resource_id=*/0, /*data_offset=*/1,
+           /*data_len=*/4);
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  EXPECT_FALSE(controller.Replay(operations, {}, surface->getCanvas()));
+}
+
 }  // namespace
 }  // namespace uiai
