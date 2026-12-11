@@ -187,11 +187,13 @@ fn box_json(value: ui_ai_lang::layout::LayoutBox) -> String {
     )
 }
 
-fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> Option<String> {
+fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> String {
     runtime.state.get_box(id).map(box_json)
+        .unwrap_or_else(|| "null".to_owned())
 }
-fn runtime_get_box_for_node(runtime: &UiAiRuntime, node_idx: u32) -> Option<String> {
+fn runtime_get_box_for_node(runtime: &UiAiRuntime, node_idx: u32) -> String {
     runtime.state.get_box_for_node(node_idx as usize).map(box_json)
+        .unwrap_or_else(|| "null".to_owned())
 }
 fn runtime_resolve_id(runtime: &UiAiRuntime, id: &str) -> i64 {
     runtime.state.resolve_id(id).map(|value| value as i64).unwrap_or(-1)
