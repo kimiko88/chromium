@@ -607,6 +607,16 @@ impl ProjectionSnapshot {
         (signal.kind == 1).then_some(signal.current_value != 0.0)
     }
 
+    /// Serialize every form as a JSON array for the C++ Autofill adapter.
+    pub fn extract_form_data_json(&self) -> String {
+        let forms = self.extract_form_data()
+            .iter()
+            .map(AutofillFormProjection::to_json)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("[{forms}]")
+    }
+
     pub fn extract_form_data(&self) -> Vec<AutofillFormProjection> {
         let mut forms = Vec::new();
         for form in self.nodes.iter().filter(|node| node.kind == NodeKind::Form) {
@@ -641,6 +651,7 @@ impl ProjectionSnapshot {
                         placeholder: node
                             .string_property(PropertyKey::Placeholder)
                             .unwrap_or_default(),
+                        autocomplete_attribute: node.legacy_attribute("autocomplete").unwrap_or_default(),
                         value,
                         required,
                         disabled,
@@ -1014,6 +1025,7 @@ pub struct AutofillFieldProjection {
     pub name: String,
     pub input_kind: String,
     pub placeholder: String,
+    pub autocomplete_attribute: String,
     pub value: String,
     pub required: bool,
     pub disabled: bool,
@@ -1045,6 +1057,7 @@ impl AutofillFormProjection {
                     json_escape(&field.name),
                     json_escape(&field.input_kind),
                     json_escape(&field.placeholder),
+                    json_escape(&field.autocomplete_attribute),
                     json_escape(&field.value),
                     field.required,
                     field.disabled,
