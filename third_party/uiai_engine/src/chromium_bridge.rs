@@ -34,6 +34,8 @@ mod ffi {
         ops: Vec<u8>,
         data: Vec<u8>,
         record_size: u32,
+        content_width: f32,
+        content_height: f32,
     }
 
     struct SignalOverride {
@@ -279,10 +281,16 @@ fn emit_paint(
     );
     emit_paint_ops(scene.base(), &layout, &mut stream)
         .map_err(|error| format!("{error:?}"))?;
+    let content_width = layout.boxes.first().map(|bounds| bounds.width)
+        .unwrap_or(viewport_width);
+    let content_height = layout.boxes.first().map(|bounds| bounds.height)
+        .unwrap_or(viewport_height);
     Ok(ffi::PaintBuffers {
         ops: stream.op_bytes,
         data: stream.data,
         record_size: 100,
+        content_width,
+        content_height,
     })
 }
 
@@ -312,10 +320,16 @@ fn prepare_frame(
         sgbin: owned_sgbin,
         layout,
     });
+    let content_width = layout.boxes.first().map(|bounds| bounds.width)
+        .unwrap_or(viewport_width);
+    let content_height = layout.boxes.first().map(|bounds| bounds.height)
+        .unwrap_or(viewport_height);
     Ok(ffi::PaintBuffers {
         ops: stream.op_bytes,
         data: stream.data,
         record_size: 100,
+        content_width,
+        content_height,
     })
 }
 
@@ -336,10 +350,16 @@ fn emit_compositor_update(
     );
     emit_paint_ops_with_signals(&view, &frame.layout, &mut stream, &overrides)
         .map_err(|error| format!("{error:?}"))?;
+    let content_width = frame.layout.boxes.first().map(|bounds| bounds.width)
+        .unwrap_or(0.0);
+    let content_height = frame.layout.boxes.first().map(|bounds| bounds.height)
+        .unwrap_or(0.0);
     Ok(ffi::PaintBuffers {
         ops: stream.op_bytes,
         data: stream.data,
         record_size: 100,
+        content_width,
+        content_height,
     })
 }
 
