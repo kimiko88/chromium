@@ -381,7 +381,10 @@ std::vector<uint8_t> UiAiDocumentHost::RenderToSkPdf(
     float page_height_pt) {
   std::vector<uint8_t> ops;
   std::vector<uint8_t> data;
-  if (!BuildPaintBuffers(effective_sgbin, page_width_pt, page_height_pt,
+  constexpr float kCssPixelsPerPoint = 96.0f / 72.0f;
+  if (!BuildPaintBuffers(effective_sgbin,
+                         page_width_pt * kCssPixelsPerPoint,
+                         page_height_pt * kCssPixelsPerPoint,
                          &ops, &data)) {
     return {};
   }
