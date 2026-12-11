@@ -73,7 +73,8 @@ class CORE_EXPORT UiAiDocumentRuntime final
       base::span<const autofill::FormFieldData::FillData> fill_data);
   bool HandleCdpCommand(const std::string& method,
                         const std::string& params_json,
-                        std::string* response);
+                        std::string* response,
+                        UiAiOverlayPaint* overlay = nullptr);
   std::array<uint32_t, 3> ReadSharedFlags() const;
   void ClearDeoptFlag();
 
