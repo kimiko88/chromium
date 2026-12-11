@@ -557,6 +557,25 @@ impl RuntimeState {
         if next_dirty.requires_layout() {
             self.recompute_layout()?;
         }
+        for index in &changed_signals {
+            if let Some(slot) = self.signals.get(*index as usize) {
+                if let Some(name) = &slot.name {
+                    let value = match slot.value() {
+                        RuntimeValue::Bool(value) => value.to_string(),
+                        RuntimeValue::F32(value) => value.to_string(),
+                        RuntimeValue::String(value) => value,
+                    };
+                    self.events.push_back(BridgeEvent {
+                        event_type: "signal".into(),
+                        node_idx: usize::MAX,
+                        id: None,
+                        action: None,
+                        name: Some(name.clone()),
+                        value: Some(value),
+                    });
+                }
+            }
+        }
         self.dirty.merge(next_dirty);
         commit.dirty = next_dirty;
         commit.changed_signals = changed_signals.into_iter().collect();
@@ -648,12 +667,19 @@ impl RuntimeState {
     }
 
     pub fn dispatch_input_event(&mut self, node_idx: usize, new_value: impl Into<String>) -> Result<(), RuntimeError> {
+        self.dispatch_value_event(node_idx, new_value.into(), "input")
+    }
+
+    pub fn dispatch_change_event(&mut self, node_idx: usize, new_value: impl Into<String>) -> Result<(), RuntimeError> {
+        self.dispatch_value_event(node_idx, new_value.into(), "change")
+    }
+
+    fn dispatch_value_event(&mut self, node_idx: usize, value: String, event_type: &str) -> Result<(), RuntimeError> {
         self.ensure_node(node_idx)?;
-        let value = new_value.into();
         self.dynamic_patches.for_node_mut(node_idx).value = Some(value.clone());
         let node = &self.nodes[node_idx];
         self.events.push_back(BridgeEvent {
-            event_type: "input".into(),
+            event_type: event_type.into(),
             node_idx,
             id: node.id.clone(),
             action: None,
