@@ -37,12 +37,14 @@ source_set("uiai_projection_adapter") {
     "uiai_projection_adapter.cc",
     "uiai_projection_adapter.h",
   ]
-  deps = [
-    "//base",
+  public_deps = [
     "//components/autofill/core/common",
     "//ui/accessibility:ax_base",
-    "//ui/gfx/geometry",
     "//url",
+  ]
+  deps = [
+    "//base",
+    "//ui/gfx/geometry",
   ]
 }
 
