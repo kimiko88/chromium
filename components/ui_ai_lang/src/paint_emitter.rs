@@ -168,7 +168,9 @@ impl PaintStream {
         validate_finite(&[blur_radius, spread])?;
         if blur_radius < 0.0 { return Err(PaintError::InvalidGeometry); }
         let mut op = PaintOp::new(PaintOpCode::DrawDropShadow);
-        op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
+        // This convenience primitive is not associated with a scene node.
+        // Scene-generated shadows set resource_id to the node index in
+        // emit_draw_ops; keep the standalone record's resource id at zero.
         op.bounds = bounds;
         op.color = color;
         op.values[0] = offset[0];
@@ -696,6 +698,23 @@ mod tests {
         assert_eq!(layer.values[1], 0.25);
         assert_eq!(transform.values[12], 32.0);
         assert_eq!(layout.boxes, original_boxes);
+    }
+
+    #[test]
+    fn standalone_drop_shadow_is_valid_without_a_scene_node_index() {
+        let mut stream = PaintStream::with_capacity(1, 0);
+        stream.draw_drop_shadow(
+            [1.0, 2.0, 20.0, 12.0],
+            0x80402010,
+            [3.0, 4.0],
+            5.0,
+            1.0,
+        ).expect("shadow");
+        let op = stream.ops.first().expect("emitted shadow");
+        assert_eq!(op.code(), Some(PaintOpCode::DrawDropShadow));
+        assert_eq!(op.resource_id, 0);
+        assert_eq!(op.bounds, [1.0, 2.0, 20.0, 12.0]);
+        assert_eq!(op.values[0..4], [3.0, 4.0, 5.0, 1.0]);
     }
 
     #[test]
