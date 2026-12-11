@@ -295,6 +295,21 @@ fn from_view<'view, 'data>(view: &'view SceneGraphView<'data>) -> Result<Vec<Lay
 }
 
 
+fn is_layout_property(key: PropertyKey) -> bool {
+    matches!(key,
+        PropertyKey::Width | PropertyKey::Height |
+        PropertyKey::MinWidth | PropertyKey::MaxWidth |
+        PropertyKey::MinHeight | PropertyKey::MaxHeight |
+        PropertyKey::Grow | PropertyKey::Shrink |
+        PropertyKey::Pack | PropertyKey::Align |
+        PropertyKey::Gap | PropertyKey::ColumnGap | PropertyKey::RowGap |
+        PropertyKey::Pad | PropertyKey::Direction |
+        PropertyKey::IntrinsicWidth | PropertyKey::IntrinsicHeight |
+        PropertyKey::Anchor | PropertyKey::Offset | PropertyKey::OffsetX |
+        PropertyKey::OffsetY | PropertyKey::SpacerMin |
+        PropertyKey::GridColumns | PropertyKey::GridRows | PropertyKey::Display)
+}
+
 fn layout_value_from_view_with_signals<'data>(
     view: &SceneGraphView<'data>,
     value: &PropertyValueView<'data>,
@@ -350,10 +365,11 @@ pub(crate) fn compute_layout_with_overrides<'data>(
     for (index, node) in view.nodes().iter().enumerate() {
         let mut props = Vec::new();
         for prop in view.properties_for(node) {
+            if !is_layout_property(prop.key) { continue; }
             let Some(value) = layout_value_from_view_with_signals(view, &prop.value, signal_overrides)? else { continue; };
             props.push(LayoutProperty { key: prop.key, value });
         }
-        for (target, key, value) in property_overrides.iter().filter(|(target, _, _)| *target == index) {
+        for (target, key, value) in property_overrides.iter().filter(|(target, key, _)| *target == index && is_layout_property(**key)) {
             let Some(value) = layout_value_from_owned(view, value)? else { continue; };
             props.retain(|property| property.key != *key);
             props.push(LayoutProperty { key: *key, value });
