@@ -93,6 +93,12 @@ bool UiAiDocumentRuntime::RequiresBlinkFallback() const {
   return !bindings_ || bindings_->RequiresBlinkFallback();
 }
 
+std::optional<UiAiPaintFrame> UiAiDocumentRuntime::BuildPaintFrame() const {
+  if (!IsActive())
+    return std::nullopt;
+  return bindings_->BuildPaintFrame();
+}
+
 std::array<uint32_t, 3> UiAiDocumentRuntime::ReadSharedFlags() const {
   return bindings_ ? bindings_->ReadSharedFlags()
                    : std::array<uint32_t, 3>{};
