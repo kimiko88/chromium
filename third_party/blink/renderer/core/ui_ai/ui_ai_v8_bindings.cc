@@ -94,6 +94,7 @@ UiAiV8Bindings::UiAiV8Bindings(
       frame_invalidation_(std::move(frame_invalidation)) {}
 
 UiAiV8Bindings::~UiAiV8Bindings() {
+  DetachFromFrameView();
   event_batch_callback_.Reset();
   host_object_.Reset();
   script_state_ = nullptr;
