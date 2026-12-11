@@ -102,17 +102,23 @@ bool UiAiDocumentHost::LoadSitePolicyCache(uint64_t now_ms) {
   std::string bytes;
   if (!base::ReadFileToString(policy_cache_path_, &bytes))
     return false;
-  return uiai::policy_cache_load(
-      *engine_host_,
-      rust::Slice<const uint8_t>(
-          reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()),
-      now_ms);
+  try {
+    uiai::policy_cache_load(
+        *engine_host_,
+        rust::Slice<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()),
+        now_ms);
+    return true;
+  } catch (const rust::Error&) {
+    return false;
+  }
 }
 
 bool UiAiDocumentHost::SaveSitePolicyCache() const {
   if (policy_cache_path_.empty())
     return false;
-  const std::vector<uint8_t> bytes = uiai::policy_cache_encode(*engine_host_);
+  const rust::Vec<uint8_t> rust_bytes = uiai::policy_cache_encode(*engine_host_);
+  const std::vector<uint8_t> bytes(rust_bytes.begin(), rust_bytes.end());
   if (!base::CreateDirectory(policy_cache_path_.DirName()))
     return false;
   return base::WriteFile(policy_cache_path_, bytes.data(),
@@ -134,9 +140,15 @@ bool UiAiDocumentHost::StorePostHydrationSnapshot(
     base::span<const uint8_t> effective_sgbin,
     uint64_t created_at_ms,
     uint64_t scene_fingerprint) {
-  std::vector<uint8_t> snapshot = uiai::snapshot_sgbin(
-      rust::Slice<const uint8_t>(
-          effective_sgbin.data(), effective_sgbin.size()));
+  rust::Vec<uint8_t> rust_snapshot;
+  try {
+    rust_snapshot = uiai::snapshot_sgbin(
+        rust::Slice<const uint8_t>(
+            effective_sgbin.data(), effective_sgbin.size()));
+  } catch (const rust::Error&) {
+    return false;
+  }
+  const std::vector<uint8_t> snapshot(rust_snapshot.begin(), rust_snapshot.end());
   if (snapshot.empty() || !base::CreateDirectory(snapshot_directory_))
     return false;
 
@@ -208,14 +220,18 @@ bool UiAiDocumentHost::BuildPaintBuffers(
     std::vector<uint8_t>* data_bytes) const {
   if (!op_bytes || !data_bytes)
     return false;
-  const uiai::PaintBuffers buffers = uiai::emit_paint(
-      rust::Slice<const uint8_t>(
-          effective_sgbin.data(), effective_sgbin.size()),
-      viewport_width, viewport_height);
-  op_bytes->assign(buffers.ops.begin(), buffers.ops.end());
-  data_bytes->assign(buffers.data.begin(), buffers.data.end());
-  return buffers.record_size == UiaiPaintController::kPaintOpRecordSize &&
-         op_bytes->size() % UiaiPaintController::kPaintOpRecordSize == 0;
+  try {
+    const uiai::PaintBuffers buffers = uiai::emit_paint(
+        rust::Slice<const uint8_t>(
+            effective_sgbin.data(), effective_sgbin.size()),
+        viewport_width, viewport_height);
+    op_bytes->assign(buffers.ops.begin(), buffers.ops.end());
+    data_bytes->assign(buffers.data.begin(), buffers.data.end());
+    return buffers.record_size == UiaiPaintController::kPaintOpRecordSize &&
+           op_bytes->size() % UiaiPaintController::kPaintOpRecordSize == 0;
+  } catch (const rust::Error&) {
+    return false;
+  }
 }
 
 std::vector<uint8_t> UiAiDocumentHost::RenderToSkPdf(
