@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
@@ -25,6 +26,14 @@ namespace blink {
 
 class LocalFrameView;
 class ScriptState;
+
+struct UiAiPaintFrame {
+  std::vector<uint8_t> op_bytes;
+  std::vector<uint8_t> data;
+  uint32_t record_size = 0;
+  float content_width = 0.0f;
+  float content_height = 0.0f;
+};
 
 // Installs window.__uiaiHost into one V8 context and owns its opaque Rust
 // RuntimeState. Install() attaches the binding to the current LocalFrameView
@@ -77,6 +86,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   void DispatchSubmit(uint32_t node_idx);
 
   bool RequiresBlinkFallback() const;
+  std::optional<UiAiPaintFrame> BuildPaintFrame() const;
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
   std::array<uint32_t, 3> ReadSharedFlags() const;
   void ClearDeoptFlag();
