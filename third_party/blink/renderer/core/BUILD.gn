@@ -420,6 +420,8 @@ component("core") {
 
   deps = [
     ":core_generated_cc_only",
+    "//third_party/uiai_engine:uiai_document_host",
+    "//third_party/uiai_engine:uiai_paint_controller",
     ":font_resource",
     ":generate_eventhandler_names",
     ":make_deprecation_info",
