@@ -744,8 +744,9 @@ impl RuntimeState {
         // The scene is stored in preorder. Compute each node's exclusive
         // subtree end once, then hide descendants in O(number of affected nodes).
         let subtree_ends = preorder_subtree_ends(&self.nodes);
+        let mut hidden_until = 0usize;
         for (parent_idx, patch) in self.dynamic_patches.iter() {
-            if patch.text.is_none() { continue; }
+            if patch.text.is_none() || parent_idx < hidden_until { continue; }
             let end = subtree_ends.get(parent_idx).copied()
                 .ok_or(RuntimeError::InvalidNode(parent_idx))?;
             for child_idx in parent_idx + 1..end {
@@ -755,6 +756,7 @@ impl RuntimeState {
                     PropertyValue::String("none".into()),
                 ));
             }
+            hidden_until = end;
         }
         let signal_overrides: Vec<(u32, f32)> = self.signals.iter().enumerate()
             .filter_map(|(index, slot)| {
