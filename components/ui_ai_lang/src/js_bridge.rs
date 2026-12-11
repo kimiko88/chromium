@@ -17,11 +17,12 @@ use crate::layout::{
     compute_layout_with_overrides, Constraints, LayoutBox, LayoutError, LayoutResult,
 };
 use crate::parser::ParsedDocument;
+use crate::paint_emitter::{emit_paint_ops, PaintStream};
 use crate::sgbin::{SceneGraphView, SgbinParseError};
 use crate::sgbin_writer::write_sgbin;
 use crate::{
     BindingMode, NodeKind, Property, PropertyKey, PropertyValue, ResolvedDocument,
-    Signal, SignalKind,
+    SceneNode, Signal, SignalKind,
 };
 
 pub type LegacyIdMap = BTreeMap<String, u32>;
@@ -485,6 +486,106 @@ impl RuntimeState {
     pub fn layout_result(&self) -> &LayoutResult { &self.layout }
     pub fn dirty_flag(&self) -> DirtyFlag { self.dirty }
     pub fn layout_generation(&self) -> u64 { self.layout_generation }
+
+    /// Build a paint stream from the committed effective scene.
+    ///
+    /// The SGBIN base remains immutable. Dynamic text, property and class
+    /// patches are applied to a temporary document, while current signal
+    /// slots are copied into its signal table. The already committed layout
+    /// is reused, so compositor-only updates do not trigger another layout.
+    pub fn emit_paint_stream(&self) -> Result<PaintStream, RuntimeError> {
+        fn apply_patches(
+            node: &mut SceneNode,
+            patches: &DynamicPatchTable,
+            next_index: &mut usize,
+        ) {
+            let node_index = *next_index;
+            *next_index += 1;
+
+            if let Some(patch) = patches.get(node_index) {
+                if let Some(text) = &patch.text {
+                    node.payload = Some(text.clone());
+                }
+                for (key, value) in &patch.properties {
+                    node.set_property(Property::literal(*key, value.clone()));
+                }
+
+                if !patch.classes.is_empty() {
+                    let mut class_names = BTreeSet::<String>::new();
+                    let mut class_property_index = None;
+                    for (property_index, property) in node.props.iter().enumerate() {
+                        if property.key != PropertyKey::LegacyAttribute {
+                            continue;
+                        }
+                        if let PropertyValue::String(attribute) = &property.value {
+                            if let Some(value) = attribute.strip_prefix("class=") {
+                                class_property_index = Some(property_index);
+                                class_names.extend(
+                                    value.split_whitespace().map(str::to_owned),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    for (class_name, enabled) in &patch.classes {
+                        if *enabled {
+                            class_names.insert(class_name.clone());
+                        } else {
+                            class_names.remove(class_name);
+                        }
+                    }
+                    let attribute = PropertyValue::String(format!(
+                        "class={}",
+                        class_names.into_iter().collect::<Vec<_>>().join(" "),
+                    ));
+                    if let Some(property_index) = class_property_index {
+                        node.props[property_index].value = attribute;
+                    } else if let PropertyValue::String(value) = attribute {
+                        node.set_property(Property::literal(
+                            PropertyKey::LegacyAttribute,
+                            PropertyValue::String(value),
+                        ));
+                    }
+                }
+            }
+
+            for child in &mut node.children {
+                apply_patches(child, patches, next_index);
+            }
+        }
+
+        let mut effective = self.resolved.clone();
+        let mut next_index = 0usize;
+        apply_patches(
+            &mut effective.root,
+            &self.dynamic_patches,
+            &mut next_index,
+        );
+
+        if effective.signals.len() != self.signals.len() {
+            return Err(RuntimeError::InvalidSgbin(
+                "runtime signal table no longer matches the resolved scene".into(),
+            ));
+        }
+        for (document_signal, runtime_signal) in
+            effective.signals.iter_mut().zip(self.signals.iter())
+        {
+            *document_signal = runtime_signal.signal.clone();
+        }
+
+        let effective_sgbin = write_sgbin(&effective)
+            .map_err(|error| RuntimeError::InvalidSgbin(format!("{error:?}")))?;
+        let view = SceneGraphView::parse_zero_copy(&effective_sgbin)?;
+        let mut stream = PaintStream::with_capacity(
+            view.nodes().len().saturating_mul(3),
+            effective_sgbin.len() / 4,
+        );
+        emit_paint_ops(&view, &self.layout, &mut stream)
+            .map_err(|error| RuntimeError::InvalidSgbin(format!(
+                "effective-scene paint emission failed: {error:?}"
+            )))?;
+        Ok(stream)
+    }
 
     pub fn get_signal(&self, name: &str) -> Option<RuntimeValue> {
         let index = *self.signal_names.get(name)?;
@@ -1468,6 +1569,62 @@ mod tests {
         let names = names.iter().map(|(name, index)| ((*name).to_owned(), *index)).collect();
         RuntimeState::new(document, bytes, names, LegacyIdMap::new(), ClassStateMap::default(), constraints)
             .expect("runtime")
+    }
+
+    #[test]
+    fn paint_stream_uses_committed_property_patches_without_mutating_base() {
+        let mut root = SceneNode::new(NodeKind::Box);
+        root.set_property(Property::literal(
+            PropertyKey::Width, PropertyValue::F32(100.0),
+        ));
+        root.set_property(Property::literal(
+            PropertyKey::Height, PropertyValue::F32(60.0),
+        ));
+        root.set_property(Property::literal(
+            PropertyKey::Background, PropertyValue::Rgba(0x0000ffff),
+        ));
+        let mut state = runtime(
+            ResolvedDocument::new(root),
+            &[],
+            Constraints::default(),
+        );
+        let immutable_base = state.base_sgbin.clone();
+
+        state.queue_set_property(
+            0,
+            PropertyKey::Background,
+            PropertyValue::Rgba(0xff0000ff),
+        ).expect("queue property");
+        state.commit_microtask_batch(|_| None).expect("commit");
+
+        let stream = state.emit_paint_stream().expect("effective paint stream");
+        assert!(stream.ops.iter().any(|op|
+            op.opcode == crate::paint_emitter::PaintOpCode::DrawRect as u16 &&
+            op.color == 0xff0000ff
+        ));
+        assert_eq!(state.base_sgbin, immutable_base);
+    }
+
+    #[test]
+    fn paint_stream_uses_committed_text_patch() {
+        let mut root = SceneNode::new(NodeKind::Text).with_payload("before");
+        root.set_property(Property::literal(
+            PropertyKey::FontSize, PropertyValue::F32(16.0),
+        ));
+        let mut state = runtime(
+            ResolvedDocument::new(root),
+            &[],
+            Constraints::default(),
+        );
+
+        state.queue_set_text(0, "after").expect("queue text");
+        state.commit_microtask_batch(|_, _| Some((40.0, 20.0)))
+            .expect("commit text");
+        let stream = state.emit_paint_stream().expect("effective paint stream");
+
+        let payload = String::from_utf8_lossy(&stream.data);
+        assert!(payload.contains("after"));
+        assert!(!payload.contains("before"));
     }
 
     #[test]
