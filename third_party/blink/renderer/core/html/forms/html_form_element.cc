@@ -914,7 +914,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
       if (UiAiDocumentRuntime* runtime =
               UiAiDocumentRuntime::FromIfExists(*window);
           runtime && runtime->IsActive() &&
-          runtime->DispatchSubmitForLegacyId(GetIdAttribute())) {
+          runtime->DispatchSubmitForLegacyForm(GetIdAttribute(), GetName())) {
         should_submit = false;
       }
     }
