@@ -34,6 +34,72 @@
   }
 
   const IS_LEGACY_PAGE = HOST.isLegacyPage === true;
+  const sharedFlagsBuffer = globalThis.__uiaiSharedFlags;
+  const sharedFlags = sharedFlagsBuffer instanceof ArrayBuffer
+    ? new Uint32Array(sharedFlagsBuffer)
+    : (ArrayBuffer.isView(sharedFlagsBuffer) ? sharedFlagsBuffer : null);
+
+  function requestBlinkDeopt(reason) {
+    if (!IS_LEGACY_PAGE) return;
+    if (sharedFlags && sharedFlags.length > 2) {
+      // The C++ document host samples shared_flags[2] at the lifecycle edge.
+      sharedFlags[2] = 1;
+    } else if (typeof HOST.requestDeopt === "function") {
+      HOST.requestDeopt(String(reason));
+    }
+  }
+
+  function installDeoptTraps() {
+    if (!IS_LEGACY_PAGE) return;
+    const wrapped = Symbol.for("uiai.deopt.trap.installed");
+
+    const wrapMethod = (prototype, name, reason) => {
+      if (!prototype || typeof prototype[name] !== "function" ||
+          prototype[name][wrapped]) return;
+      const original = prototype[name];
+      const replacement = function(...args) {
+        requestBlinkDeopt(reason);
+        return Reflect.apply(original, this, args);
+      };
+      Object.defineProperty(replacement, wrapped, { value: true });
+      Object.defineProperty(prototype, name, {
+        configurable: true, writable: true, value: replacement,
+      });
+    };
+
+    wrapMethod(globalThis.Element && Element.prototype,
+      "attachShadow", "Element.attachShadow");
+    wrapMethod(globalThis.Element && Element.prototype,
+      "insertAdjacentHTML", "Element.insertAdjacentHTML");
+    wrapMethod(globalThis.Document && Document.prototype,
+      "write", "Document.write");
+    wrapMethod(globalThis.Document && Document.prototype,
+      "writeln", "Document.writeln");
+    wrapMethod(globalThis.Document && Document.prototype,
+      "open", "Document.open");
+    wrapMethod(globalThis.Document && Document.prototype,
+      "adoptNode", "Document.adoptNode");
+    wrapMethod(globalThis.Document && Document.prototype,
+      "importNode", "Document.importNode");
+    wrapMethod(globalThis.CustomElementRegistry &&
+      CustomElementRegistry.prototype, "define", "customElements.define");
+
+    const descriptor = globalThis.Element &&
+      Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    if (descriptor && descriptor.configurable && descriptor.set &&
+        !descriptor.set[wrapped]) {
+      const originalSetter = descriptor.set;
+      const replacementSetter = function(value) {
+        requestBlinkDeopt("Element.innerHTML");
+        return Reflect.apply(originalSetter, this, [value]);
+      };
+      Object.defineProperty(replacementSetter, wrapped, { value: true });
+      Object.defineProperty(Element.prototype, "innerHTML", {
+        ...descriptor, set: replacementSetter,
+      });
+    }
+  }
+
   const handlers = new Map();
   const subscriptions = new Map();
   const facades = new Map();
@@ -613,6 +679,8 @@
   const originalRemoveEventListener = typeof document !== "undefined" && document.removeEventListener
     ? document.removeEventListener.bind(document) : null;
   const documentListeners = new Map();
+
+  installDeoptTraps();
 
   if (HOST.isLegacyPage && typeof document !== "undefined") {
     Object.defineProperty(document, "getElementById", {
