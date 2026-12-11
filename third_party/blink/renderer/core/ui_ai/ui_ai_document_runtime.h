@@ -67,6 +67,10 @@ class CORE_EXPORT UiAiDocumentRuntime final
   bool BuildAXTreeUpdate(ui::AXTreeUpdate* update) const;
   bool BuildAutofillForms(const GURL& document_url,
                           std::vector<autofill::FormData>* forms) const;
+  // Receives Autofill's renderer-local field IDs (node_idx + 1), writes
+  // values through the JS bridge and schedules one lifecycle commit.
+  bool ApplyAutofillValues(
+      base::span<const autofill::FormFieldData::FillData> fill_data);
   bool HandleCdpCommand(const std::string& method,
                         const std::string& params_json,
                         std::string* response);
