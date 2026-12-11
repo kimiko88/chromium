@@ -168,12 +168,10 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     }
 
     // AX projection keeps a valid single-root tree and preserves image alt text.
-    let current_projection = ProjectionSnapshot::from_scene_with_runtime(
-        &scene,
-        runtime.layout_result(),
-        Some(&runtime),
-    )
-    .expect("updated projection");
+    // Export from the committed effective scene, including the newly
+    // autofilled values and any SPA patches, rather than from the base SGBIN.
+    let current_projection =
+        ProjectionSnapshot::from_runtime(&runtime).expect("updated runtime projection");
     let ax = current_projection.build_ax_tree_update();
     ax.validate().expect("AX tree invariants");
     let ids = ax.nodes.iter().map(|node| node.id).collect::<std::collections::BTreeSet<_>>();
