@@ -45,6 +45,11 @@ mod ffi {
         record_size: u32,
     }
 
+    struct AutofillValue {
+        node_idx: u32,
+        value: String,
+    }
+
     extern "Rust" {
         type UiAiRuntime;
 
@@ -66,6 +71,10 @@ mod ffi {
             runtime: &UiAiRuntime,
             node_indices: &[u32],
         ) -> bool;
+        fn runtime_apply_autofill(
+            runtime: &mut UiAiRuntime,
+            patches: &[AutofillValue],
+        ) -> Result<()>;
         fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> String;
         fn runtime_signal_set(runtime: &mut UiAiRuntime, name: &str, value: &str) -> Result<()>;
         fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> String;
@@ -129,6 +138,14 @@ mod ffi {
             end_x: f32,
             end_y: f32,
         ) -> String;
+        fn runtime_selection_paint(
+            runtime: &UiAiRuntime,
+            start_x: f32,
+            start_y: f32,
+            end_x: f32,
+            end_y: f32,
+            color: u32,
+        ) -> Result<RuntimePaintFrame>;
         fn runtime_translatable_units_json(runtime: &UiAiRuntime) -> Result<String>;
         fn runtime_queue_translations(
             runtime: &mut UiAiRuntime,
@@ -563,6 +580,20 @@ fn runtime_validate_autofill_targets(
     runtime.state.validate_autofill_targets(node_indices).is_ok()
 }
 
+fn runtime_apply_autofill(
+    runtime: &mut UiAiRuntime,
+    patches: &[ffi::AutofillValue],
+) -> Result<(), String> {
+    let owned = patches
+        .iter()
+        .map(|patch| (patch.node_idx, patch.value.clone()))
+        .collect::<Vec<_>>();
+    // Queue the complete, prevalidated batch. The C++ frame scheduler commits
+    // it once, so the resulting value patches and input events are delivered
+    // together through the normal FrameInvalidationCallback.
+    runtime.state.apply_autofill_batch(&owned).map_err(error_string)
+}
+
 fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<ffi::RuntimePaintFrame, String> {
     let stream = runtime.state.emit_paint_stream().map_err(error_string)?;
     let root = runtime.state.layout_result().boxes.first()
@@ -609,6 +640,37 @@ fn runtime_copy_selection(
     projection
         .copy_selected_text_at((start_x, start_y), (end_x, end_y))
         .unwrap_or_default()
+}
+
+fn runtime_selection_paint(
+    runtime: &UiAiRuntime,
+    start_x: f32,
+    start_y: f32,
+    end_x: f32,
+    end_y: f32,
+    color: u32,
+) -> Result<ffi::RuntimePaintFrame, String> {
+    if ![start_x, start_y, end_x, end_y].iter().all(|value| value.is_finite()) {
+        return Err("selection coordinates must be finite".to_owned());
+    }
+    let projection = ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
+        .map_err(error_string)?;
+    let selection = projection.flat_text_index()
+        .select_range((start_x, start_y), (end_x, end_y))
+        .ok_or_else(|| "selection does not intersect projected text".to_owned())?;
+    let stream = projection.flat_text_index()
+        .selection_paint_stream(&selection, color)
+        .map_err(error_string)?;
+    let root = runtime.state.layout_result().boxes.first()
+        .ok_or_else(|| "UI-AI scene has no root layout box".to_owned())?;
+    Ok(ffi::RuntimePaintFrame {
+        ops: stream.operation_wire_bytes().to_vec(),
+        data: stream.data_bytes().to_vec(),
+        record_size: if stream.ops.is_empty() { 0 } else { 100 },
+        content_width: root.width,
+        content_height: root.height,
+        generation: runtime.state.paint_generation(),
+    })
 }
 
 fn runtime_translatable_units_json(runtime: &UiAiRuntime) -> Result<String, String> {
