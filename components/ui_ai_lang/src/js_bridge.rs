@@ -1687,4 +1687,32 @@ mod tests {
         assert_eq!(event.id.as_deref(), Some("save-button"));
         assert_eq!(event.action.as_deref(), Some("save"));
     }
+
+
+    #[test]
+    fn compositor_transform_moves_hit_test_without_recomputing_layout() {
+        let mut root = SceneNode::new(NodeKind::Col);
+        root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
+        root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(60.0)));
+        let mut transform = SceneNode::new(NodeKind::Transform);
+        let mut button = SceneNode::new(NodeKind::Button);
+        button.id = Some("moving-button".into());
+        button.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(20.0)));
+        button.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(20.0)));
+        transform.children.push(button);
+        root.children.push(transform);
+
+        let mut state = runtime(ResolvedDocument::new(root), &[], Constraints::default());
+        let layout_generation = state.layout_generation();
+        assert_eq!(state.hit_test(5.0, 5.0), Some(0));
+        state.queue_set_property(1, PropertyKey::TranslateX, PropertyValue::F32(20.0))
+            .expect("queue compositor transform");
+        let commit = state.commit_microtask_batch(|_, _| None).expect("commit transform");
+
+        assert_eq!(commit.dirty, DirtyFlag::CompositorOnly);
+        assert_eq!(state.layout_generation(), layout_generation);
+        assert_eq!(state.hit_test(5.0, 5.0), Some(0));
+        assert_eq!(state.hit_test(25.0, 5.0), Some(2));
+    }
+
 }
