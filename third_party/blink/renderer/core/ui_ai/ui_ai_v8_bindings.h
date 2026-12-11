@@ -5,6 +5,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_UI_AI_UI_AI_V8_BINDINGS_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_UI_AI_UI_AI_V8_BINDINGS_H_
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -77,6 +78,7 @@ class CORE_EXPORT UiAiV8Bindings final {
 
   bool RequiresBlinkFallback() const;
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
+  std::array<uint32_t, 3> ReadSharedFlags() const;
   std::optional<uint32_t> ResolveNodeByAttribute(const String& name,
                                                  const String& value) const;
 
@@ -126,6 +128,7 @@ class CORE_EXPORT UiAiV8Bindings final {
   FrameInvalidationCallback frame_invalidation_;
   v8::Global<v8::Object> host_object_;
   v8::Global<v8::Function> event_batch_callback_;
+  v8::Global<v8::ArrayBuffer> shared_flags_buffer_;
   bool is_legacy_page_ = false;
   bool commit_scheduled_ = false;
   bool frame_commit_task_enqueued_ = false;
