@@ -127,6 +127,51 @@ TEST(UiaiDocumentHostTest, AT01AT02CompositorOnlyFrameSkipsLayout) {
   EXPECT_EQ(host.layout_invocations_for_testing(), 0u);
 }
 
+TEST(UiaiDocumentHostTest, AT01AT02AnimatedSignalsReuseTheCachedLayout) {
+  base::ScopedTempDir temporary_directory;
+  ASSERT_TRUE(temporary_directory.CreateUniqueTempDir());
+  uiai::UiAiDocumentHost host(
+      temporary_directory.GetPath().AppendASCII("policy.cache"),
+      temporary_directory.GetPath().AppendASCII("snapshots"));
+
+  EXPECT_EQ(host.DecideNavigation(
+                "animated-native", "text/uiai", "https://example.test", "/",
+                /*enable_uiai_engine=*/false, /*force_deopt_count=*/-1,
+                /*now_ms=*/1),
+            uiai::DocumentMode::kSgbinFastPath);
+
+  constexpr char kSource[] = R"(
+      state opacity: f32 = 1.0
+      anim offset: f32 = spring(160, 20, 1)
+      layer(id: "root", w: 100px, h: 60px,
+            opacity: $opacity, translate_x: $offset) {}
+  )";
+  std::vector<uint8_t> sgbin;
+  ASSERT_TRUE(host.CompileNativeSource(kSource, &sgbin));
+  ASSERT_TRUE(host.ValidateSgbin(sgbin));
+
+  std::vector<uint8_t> paint_ops;
+  std::vector<uint8_t> paint_data;
+  ASSERT_TRUE(host.PrepareFrame(
+      "animated-native", sgbin, 100.0f, 60.0f,
+      &paint_ops, &paint_data));
+  ASSERT_EQ(host.layout_invocations_for_testing(), 1u);
+
+  std::vector<scoped_refptr<cc::Layer>> node_layers(1);
+  node_layers[0] = cc::Layer::Create();
+  std::vector<uiai::SignalOverride> signals;
+  signals.push_back(uiai::SignalOverride{0, 0.35f});
+  signals.push_back(uiai::SignalOverride{1, 24.0f});
+
+  ASSERT_TRUE(host.UpdateCompositorOnly(
+      "animated-native", signals, node_layers));
+  EXPECT_FLOAT_EQ(node_layers[0]->opacity(), 0.35f);
+  EXPECT_FALSE(node_layers[0]->transform().IsIdentity());
+  // Animation frames update the compositor properties only. The cached
+  // LayoutResult remains the one produced for the initial frame.
+  EXPECT_EQ(host.layout_invocations_for_testing(), 1u);
+}
+
 TEST(UiaiDocumentHostTest, AT13RuntimeTrapPersistsPreferBlinkForSevenDays) {
   base::ScopedTempDir temporary_directory;
   ASSERT_TRUE(temporary_directory.CreateUniqueTempDir());
