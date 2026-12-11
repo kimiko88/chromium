@@ -9,8 +9,8 @@ use ui_ai_lang::chromium_bridge::{
     HydrationStabilityTracker, PreservedPageState, SitePolicyCache,
     UiAiMode, UiAiModeStateMachine, snapshot_hydrated_scene,
 };
-use ui_ai_lang::hybrid_scene::HybridScene;
-use ui_ai_lang::layout::{compute_layout, Constraints, LayoutResult};
+use ui_ai_lang::hybrid_scene::{compute_layout_hybrid, HybridScene};
+use ui_ai_lang::layout::{Constraints, LayoutResult};
 use ui_ai_lang::paint_emitter::{
     emit_paint_ops, emit_paint_ops_with_signals, PaintStream,
 };
@@ -266,14 +266,18 @@ fn emit_paint(
 ) -> Result<ffi::PaintBuffers, String> {
     let view = SceneGraphView::parse_zero_copy(sgbin)
         .map_err(|error| format!("{error:?}"))?;
+    let scene = HybridScene::new(view);
     let constraints = Constraints::new(0.0, viewport_width, 0.0, viewport_height)
         .map_err(|error| format!("{error:?}"))?;
-    let layout = compute_layout(&view, constraints)
+    // Even a flattened SGBIN is laid out through the hybrid-scene adapter.
+    // Hydration overlays are flattened before this boundary; the adapter
+    // remains the single layout entrypoint for viewport and paginated output.
+    let layout = compute_layout_hybrid(&scene, constraints)
         .map_err(|error| format!("{error:?}"))?;
     let mut stream = PaintStream::with_capacity(
-        view.nodes().len().saturating_mul(3), sgbin.len() / 4,
+        scene.base().nodes().len().saturating_mul(3), sgbin.len() / 4,
     );
-    emit_paint_ops(&view, &layout, &mut stream)
+    emit_paint_ops(scene.base(), &layout, &mut stream)
         .map_err(|error| format!("{error:?}"))?;
     Ok(ffi::PaintBuffers {
         ops: stream.op_bytes,
@@ -292,15 +296,16 @@ fn prepare_frame(
     let owned_sgbin = effective_sgbin.to_vec();
     let view = SceneGraphView::parse_zero_copy(&owned_sgbin)
         .map_err(|error| format!("{error:?}"))?;
+    let scene = HybridScene::new(view);
     let constraints = Constraints::new(0.0, viewport_width, 0.0, viewport_height)
         .map_err(|error| format!("{error:?}"))?;
-    let layout = compute_layout(&view, constraints)
+    let layout = compute_layout_hybrid(&scene, constraints)
         .map_err(|error| format!("{error:?}"))?;
 
     let mut stream = PaintStream::with_capacity(
-        view.nodes().len().saturating_mul(3), owned_sgbin.len() / 4,
+        scene.base().nodes().len().saturating_mul(3), owned_sgbin.len() / 4,
     );
-    emit_paint_ops(&view, &layout, &mut stream)
+    emit_paint_ops(scene.base(), &layout, &mut stream)
         .map_err(|error| format!("{error:?}"))?;
 
     host.frames.insert(document_token.to_owned(), CachedFrame {
