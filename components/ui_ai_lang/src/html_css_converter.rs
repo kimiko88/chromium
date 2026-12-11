@@ -1320,6 +1320,16 @@ fn finalize(
     })
 }
 
+/// Compatibility entry point for the legacy HTML/CSS projection pipeline.
+///
+/// `snapshot` must already be a Blink-produced tree with matched,
+/// computed CSS declarations in `LegacyNode::declarations`. This crate
+/// intentionally does not parse source HTML or re-run CSS matching; that work
+/// belongs to Blink as required by the UI-AI architecture.
+pub fn convert_html_css(snapshot: &BlinkPageSnapshot) -> Result<ConvertedPage, ConverterError> {
+    convert_page(snapshot)
+}
+
 pub fn convert_page(snapshot: &BlinkPageSnapshot) -> Result<ConvertedPage, ConverterError> {
     convert_page_with_context(snapshot, &InheritedContext::default())
 }
