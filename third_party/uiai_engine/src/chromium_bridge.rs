@@ -10,8 +10,10 @@ use ui_ai_lang::chromium_bridge::{
     UiAiMode, UiAiModeStateMachine, snapshot_hydrated_scene,
 };
 use ui_ai_lang::hybrid_scene::HybridScene;
-use ui_ai_lang::layout::{compute_layout, Constraints};
-use ui_ai_lang::paint_emitter::{emit_paint_ops, PaintStream};
+use ui_ai_lang::layout::{compute_layout, Constraints, LayoutResult};
+use ui_ai_lang::paint_emitter::{
+    emit_paint_ops, emit_paint_ops_with_signals, PaintStream,
+};
 use ui_ai_lang::sgbin::SceneGraphView;
 
 #[cxx::bridge(namespace = "uiai")]
@@ -32,6 +34,11 @@ mod ffi {
         ops: Vec<u8>,
         data: Vec<u8>,
         record_size: u32,
+    }
+
+    struct SignalOverride {
+        index: u32,
+        value: f32,
     }
 
     extern "Rust" {
@@ -71,6 +78,18 @@ mod ffi {
             viewport_width: f32,
             viewport_height: f32,
         ) -> Result<PaintBuffers>;
+        fn prepare_frame(
+            host: &mut EngineHost,
+            document_token: &str,
+            effective_sgbin: &[u8],
+            viewport_width: f32,
+            viewport_height: f32,
+        ) -> Result<PaintBuffers>;
+        fn emit_compositor_update(
+            host: &EngineHost,
+            document_token: &str,
+            signal_overrides: &[SignalOverride],
+        ) -> Result<PaintBuffers>;
         fn cache_hydrated_snapshot(
             host: &mut EngineHost,
             partition_key: &str,
@@ -102,11 +121,17 @@ mod ffi {
     }
 }
 
+struct CachedFrame {
+    sgbin: Vec<u8>,
+    layout: LayoutResult,
+}
+
 pub struct EngineHost {
     policy_cache: SitePolicyCache,
     documents: BTreeMap<String, UiAiModeStateMachine>,
     snapshots: HydratedSnapshotCache,
     hydration: BTreeMap<String, HydrationStabilityTracker>,
+    frames: BTreeMap<String, CachedFrame>,
 }
 
 pub fn create_engine_host() -> Box<EngineHost> {
@@ -115,6 +140,7 @@ pub fn create_engine_host() -> Box<EngineHost> {
         documents: BTreeMap::new(),
         snapshots: HydratedSnapshotCache::default(),
         hydration: BTreeMap::new(),
+        frames: BTreeMap::new(),
     })
 }
 
@@ -248,6 +274,62 @@ fn emit_paint(
         view.nodes().len().saturating_mul(3), sgbin.len() / 4,
     );
     emit_paint_ops(&view, &layout, &mut stream)
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(ffi::PaintBuffers {
+        ops: stream.op_bytes,
+        data: stream.data,
+        record_size: 100,
+    })
+}
+
+fn prepare_frame(
+    host: &mut EngineHost,
+    document_token: &str,
+    effective_sgbin: &[u8],
+    viewport_width: f32,
+    viewport_height: f32,
+) -> Result<ffi::PaintBuffers, String> {
+    let owned_sgbin = effective_sgbin.to_vec();
+    let view = SceneGraphView::parse_zero_copy(&owned_sgbin)
+        .map_err(|error| format!("{error:?}"))?;
+    let constraints = Constraints::new(0.0, viewport_width, 0.0, viewport_height)
+        .map_err(|error| format!("{error:?}"))?;
+    let layout = compute_layout(&view, constraints)
+        .map_err(|error| format!("{error:?}"))?;
+
+    let mut stream = PaintStream::with_capacity(
+        view.nodes().len().saturating_mul(3), owned_sgbin.len() / 4,
+    );
+    emit_paint_ops(&view, &layout, &mut stream)
+        .map_err(|error| format!("{error:?}"))?;
+
+    host.frames.insert(document_token.to_owned(), CachedFrame {
+        sgbin: owned_sgbin,
+        layout,
+    });
+    Ok(ffi::PaintBuffers {
+        ops: stream.op_bytes,
+        data: stream.data,
+        record_size: 100,
+    })
+}
+
+fn emit_compositor_update(
+    host: &EngineHost,
+    document_token: &str,
+    signal_overrides: &[ffi::SignalOverride],
+) -> Result<ffi::PaintBuffers, String> {
+    let frame = host.frames.get(document_token)
+        .ok_or_else(|| format!("no prepared UI-AI frame for {document_token}"))?;
+    let view = SceneGraphView::parse_zero_copy(&frame.sgbin)
+        .map_err(|error| format!("{error:?}"))?;
+    let overrides: Vec<(u32, f32)> = signal_overrides.iter()
+        .map(|override_value| (override_value.index, override_value.value))
+        .collect();
+    let mut stream = PaintStream::with_capacity(
+        view.nodes().len().saturating_mul(3), frame.sgbin.len() / 4,
+    );
+    emit_paint_ops_with_signals(&view, &frame.layout, &mut stream, &overrides)
         .map_err(|error| format!("{error:?}"))?;
     Ok(ffi::PaintBuffers {
         ops: stream.op_bytes,
