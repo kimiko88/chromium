@@ -258,7 +258,7 @@ TEST(UiaiDocumentHostTest, AT14MapsHydratedSnapshotForTheNextAppShellFrame) {
   EXPECT_EQ(next_visit.layout_invocations_for_testing(), 1u);
 }
 
-TEST(UiaiPaintControllerTest, RejectsUnbalancedPushPopAndTruncatedRecords) {
+TEST(UiaiPaintControllerTest, RejectsUnbalancedAndMismatchedPushPopRecords) {
   UiaiPaintController controller;
   std::vector<uint8_t> operations;
   AppendOp(&operations, 12, {0, 0, 10, 10}, EmptyValues(), 0);
@@ -266,8 +266,18 @@ TEST(UiaiPaintControllerTest, RejectsUnbalancedPushPopAndTruncatedRecords) {
   ASSERT_TRUE(surface);
   EXPECT_FALSE(controller.Replay(operations, {}, surface->getCanvas()));
 
-  operations.pop_back();
+  // A transform push must not be closed by PopClip, even though both map to
+  // SkCanvas save/restore internally.
+  operations.clear();
+  AppendOp(&operations, 10, {}, EmptyValues(), 0);
+  AppendOp(&operations, 13, {}, EmptyValues(), 0);
   EXPECT_FALSE(controller.Replay(operations, {}, surface->getCanvas()));
+
+  operations.clear();
+  AppendOp(&operations, 12, {0, 0, 10, 10}, EmptyValues(), 0);
+  EXPECT_FALSE(controller.Replay(
+      base::span<const uint8_t>(operations).first(operations.size() - 1),
+      {}, surface->getCanvas()));
 }
 
 }  // namespace
