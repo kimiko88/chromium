@@ -245,6 +245,7 @@ impl ProjectedNode {
 
     fn role_name(&self) -> Option<String> {
         self.string_property(PropertyKey::Role)
+            .or_else(|| self.legacy_attribute("role"))
     }
 
     fn is_text_leaf(&self) -> bool {
