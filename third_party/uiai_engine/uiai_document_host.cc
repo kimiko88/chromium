@@ -126,6 +126,27 @@ bool UiAiDocumentHost::SaveSitePolicyCache() const {
          static_cast<int>(bytes.size());
 }
 
+bool UiAiDocumentHost::CompileNativeSource(
+    const std::string& source,
+    std::vector<uint8_t>* sgbin) const {
+  if (!sgbin)
+    return false;
+  try {
+    const rust::Vec<uint8_t> compiled =
+        uiai::compile_native_source(rust::Str(source));
+    sgbin->assign(compiled.begin(), compiled.end());
+    return !sgbin->empty() && ValidateSgbin(*sgbin);
+  } catch (const rust::Error&) {
+    return false;
+  }
+}
+
+bool UiAiDocumentHost::ValidateSgbin(
+    base::span<const uint8_t> bytes) const {
+  return uiai::validate_sgbin(
+      rust::Slice<const uint8_t>(bytes.data(), bytes.size()));
+}
+
 base::FilePath UiAiDocumentHost::SnapshotPath(
     const std::string& partition_key,
     const std::string& pathname) const {
