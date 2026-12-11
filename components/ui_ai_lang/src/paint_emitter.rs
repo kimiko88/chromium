@@ -168,6 +168,7 @@ impl PaintStream {
         validate_finite(&[blur_radius, spread])?;
         if blur_radius < 0.0 { return Err(PaintError::InvalidGeometry); }
         let mut op = PaintOp::new(PaintOpCode::DrawDropShadow);
+        op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
         op.bounds = bounds;
         op.color = color;
         op.values[0] = offset[0];
@@ -305,6 +306,7 @@ fn absolute_boxes(
 fn emit_payload(
     stream: &mut PaintStream,
     code: PaintOpCode,
+    node_index: usize,
     bounds: AbsoluteBox,
     color: u32,
     payload: &str,
@@ -313,6 +315,7 @@ fn emit_payload(
 ) -> Result<(), PaintError> {
     let (offset, len) = stream.append_data(payload.as_bytes())?;
     let mut op = PaintOp::new(code);
+    op.resource_id = u32::try_from(node_index).map_err(|_| PaintError::StreamTooLarge)?;
     op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
     op.color = color;
     op.data_offset = offset;
@@ -355,6 +358,7 @@ fn emit_transform(
     matrix[12] = tx;
     matrix[13] = ty;
     let mut op = PaintOp::new(PaintOpCode::PushTransform);
+    op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
     op.values = matrix;
     stream.push(op);
     Ok(true)
@@ -375,6 +379,7 @@ fn emit_draw_ops(
         } else {
             PaintOpCode::DrawRect
         });
+        op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
         op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
         op.color = background;
         op.values[0] = radius;
@@ -386,7 +391,7 @@ fn emit_draw_ops(
         NodeKind::Text | NodeKind::Rich | NodeKind::Prose | NodeKind::Button | NodeKind::Link => {
             if let Some(text) = node.payload {
                 emit_payload(
-                    stream, PaintOpCode::DrawTextRun, bounds, foreground, text,
+                    stream, PaintOpCode::DrawTextRun, index, bounds, foreground, text,
                     number(view, index, PropertyKey::FontSize).unwrap_or(16.0),
                     number(view, index, PropertyKey::FontWeight).unwrap_or(400.0),
                 )?;
@@ -394,13 +399,13 @@ fn emit_draw_ops(
         }
         NodeKind::Image => {
             if let Some(source) = node.payload {
-                emit_payload(stream, PaintOpCode::DrawImage, bounds, 0, source, 0.0, 0.0)?;
+                emit_payload(stream, PaintOpCode::DrawImage, index, bounds, 0, source, 0.0, 0.0)?;
             }
         }
         NodeKind::Path => {
             let path_data = node.payload.or_else(|| string(view, index, PropertyKey::PathData));
             if let Some(path_data) = path_data {
-                emit_payload(stream, PaintOpCode::DrawPath, bounds, foreground, path_data, 0.0, 0.0)?;
+                emit_payload(stream, PaintOpCode::DrawPath, index, bounds, foreground, path_data, 0.0, 0.0)?;
             }
         }
         _ => {}
@@ -419,6 +424,7 @@ fn emit_draw_ops(
     if let Some(radius) = number(view, index, PropertyKey::BackdropBlur) {
         if radius > 0.0 {
             let mut op = PaintOp::new(PaintOpCode::BackdropBlur);
+            op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
             op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
             op.values[0] = radius;
             stream.push(op);
@@ -449,6 +455,7 @@ fn emit_scene(
                 let layer = node.kind == NodeKind::Layer || opacity < 1.0 || z != 0.0;
                 if layer {
                     let mut op = PaintOp::new(PaintOpCode::PushLayer);
+                    op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
                     op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
                     op.values[0] = z;
                     op.values[1] = opacity.clamp(0.0, 1.0);
@@ -459,6 +466,7 @@ fn emit_scene(
                 let mut transform = emit_transform(stream, view, index)?;
                 if node.kind == NodeKind::Transform && !transform {
                     let mut op = PaintOp::new(PaintOpCode::PushTransform);
+                    op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
                     op.values = identity_matrix();
                     stream.push(op);
                     transform = true;
@@ -468,6 +476,7 @@ fn emit_scene(
                 let clip = node.kind == NodeKind::Clip;
                 if clip {
                     let mut op = PaintOp::new(PaintOpCode::PushClip);
+                    op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
                     op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
                     op.values[0] = number(view, index, PropertyKey::Radius).unwrap_or(0.0);
                     stream.push(op);
