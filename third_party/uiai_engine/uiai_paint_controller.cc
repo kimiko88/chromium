@@ -28,6 +28,7 @@
 #include "third_party/skia/include/core/SkPath.h"
 #include "third_party/skia/include/core/SkRRect.h"
 #include "third_party/skia/include/core/SkStream.h"
+#include "ui/gfx/geometry/transform.h"
 #include "third_party/skia/include/effects/SkGradientShader.h"
 #include "third_party/skia/include/utils/SkParsePath.h"
 
@@ -273,6 +274,55 @@ bool UiaiPaintController::Replay(
     while (save_depth-- > 0)
       canvas->restore();
     return false;
+  }
+  return true;
+}
+
+bool UiaiPaintController::ApplyCompositorOnly(
+    base::span<const uint8_t> op_bytes,
+    base::span<const scoped_refptr<cc::Layer>> node_layers) const {
+  if (op_bytes.size() % kPaintOpRecordSize != 0)
+    return false;
+
+  const size_t count = op_bytes.size() / kPaintOpRecordSize;
+  for (size_t index = 0; index < count; ++index) {
+    DecodedOp op;
+    if (!DecodeOp(op_bytes.subspan(index * kPaintOpRecordSize,
+                                   kPaintOpRecordSize),
+                  &op)) {
+      return false;
+    }
+    if (op.resource_id >= node_layers.size() ||
+        !node_layers[op.resource_id]) {
+      // Structural markers can legitimately have no composited layer mapping.
+      if (op.opcode == 9 || op.opcode == 11 || op.opcode == 13)
+        continue;
+      return false;
+    }
+
+    cc::Layer* layer = node_layers[op.resource_id].get();
+    switch (op.opcode) {
+      case 1:  // solid background/color
+      case 2:
+        layer->SetBackgroundColor(SkColor4f::FromColor(ToSkColor(op.color)));
+        break;
+      case 8:  // layer opacity/z
+        layer->SetOpacity(std::clamp(op.values[1], 0.0f, 1.0f));
+        break;
+      case 10: {  // transform
+        const gfx::Transform transform = gfx::Transform::RowMajor(
+            op.values[0], op.values[4], op.values[8], op.values[12],
+            op.values[1], op.values[5], op.values[9], op.values[13],
+            op.values[2], op.values[6], op.values[10], op.values[14],
+            op.values[3], op.values[7], op.values[11], op.values[15]);
+        layer->SetTransform(transform);
+        break;
+      }
+      default:
+        // Layout, clipping and effect operations are consumed by the paint
+        // replay path. They are not safe to silently treat as layer metadata.
+        break;
+    }
   }
   return true;
 }
