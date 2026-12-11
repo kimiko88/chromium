@@ -474,6 +474,14 @@ impl RuntimeState {
             .map(Vec::as_slice).unwrap_or(&[])
     }
 
+    pub fn find_legacy_attribute_values(&self, name: &str) -> Vec<usize> {
+        let mut result = BTreeSet::new();
+        for ((attribute, _), nodes) in &self.legacy_attribute_map {
+            if attribute == name { result.extend(nodes.iter().copied()); }
+        }
+        result.into_iter().collect()
+    }
+
     pub fn queue_set_signal(
         &mut self,
         name: impl Into<String>,
