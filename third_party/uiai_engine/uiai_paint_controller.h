@@ -42,14 +42,16 @@ class UiaiPaintController final {
       base::span<const uint8_t> op_bytes,
       base::span<const scoped_refptr<cc::Layer>> node_layers) const;
 
-  // Exports the same operation stream to a native PDF page. The caller must
-  // request a page-constrained PaintOp stream from the Rust hybrid layout
-  // entry point before calling this method.
+  // Exports the same operation stream to a native multi-page PDF. The
+  // PaintOps are laid out once in CSS px; content_height_css_px determines the
+  // number of page-height clips/translations applied while replaying the same
+  // immutable stream on each PDF page.
   std::vector<uint8_t> RenderToSkPdf(
       base::span<const uint8_t> op_bytes,
       base::span<const uint8_t> data,
       float page_width_pt,
       float page_height_pt,
+      float content_height_css_px = 0.0f,
       const ImageResolver& image_resolver = ImageResolver()) const;
 };
 
