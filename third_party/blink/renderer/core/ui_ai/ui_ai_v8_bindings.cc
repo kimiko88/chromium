@@ -384,6 +384,39 @@ std::optional<UiAiPaintFrame> UiAiV8Bindings::BuildPaintFrame() const {
   }
 }
 
+std::optional<std::string> UiAiV8Bindings::BuildAXTreeUpdateJson() const {
+  if (RequiresBlinkFallback())
+    return std::nullopt;
+  try {
+    return FromRustString(ui_ai::runtime_ax_tree_json(*runtime_));
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
+std::optional<std::string> UiAiV8Bindings::BuildAutofillFormsJson() const {
+  if (RequiresBlinkFallback())
+    return std::nullopt;
+  try {
+    return FromRustString(ui_ai::runtime_autofill_forms_json(*runtime_));
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
+std::optional<std::string> UiAiV8Bindings::HandleCdpCommand(
+    const std::string& method,
+    const std::string& params_json) {
+  if (RequiresBlinkFallback())
+    return std::nullopt;
+  try {
+    return FromRustString(ui_ai::runtime_handle_cdp_command(
+        *runtime_, ToRustStr(method), ToRustStr(params_json)));
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
 std::array<uint32_t, 3> UiAiV8Bindings::ReadSharedFlags() const {
   std::array<uint32_t, 3> flags{};
   if (shared_flags_buffer_.IsEmpty())
