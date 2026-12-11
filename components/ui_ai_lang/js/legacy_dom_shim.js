@@ -33,9 +33,11 @@
     );
   }
 
+  const IS_LEGACY_PAGE = HOST.isLegacyPage === true;
   const handlers = new Map();
   const subscriptions = new Map();
   const facades = new Map();
+  const pendingResetters = new Set();
   const listenerIds = new WeakMap();
   const facadeProperties = new Map();
   let listenerSequence = 1;
@@ -133,6 +135,7 @@
         const value = uiai.signals.get(nativeEvent.name);
         for (const callback of [...bucket]) callback(value);
       }
+      return;
     }
 
     const event = makeEvent(nativeEvent);
@@ -159,6 +162,9 @@
   }
 
   hostSetEventBatchCallback((batch) => {
+    // Drop optimistic read-after-write values only after the Rust microtask
+    // batch has committed. Subsequent reads now come from RuntimeState.
+    for (const reset of pendingResetters) reset();
     const events = Array.isArray(batch) ? batch : [];
     for (const event of events) dispatchNativeEvent(event);
   });
@@ -431,6 +437,10 @@
     let hasPendingText = false;
     let pendingValue;
     let hasPendingValue = false;
+    pendingResetters.add(() => {
+      hasPendingText = false;
+      hasPendingValue = false;
+    });
 
     const facade = new Proxy(Object.create(null), {
       get(_target, property) {
