@@ -11,6 +11,8 @@
 #include <utility>
 
 #include "base/containers/span.h"
+#include "base/functional/bind.h"
+#include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "v8/include/v8-json.h"
@@ -153,13 +155,51 @@ bool UiAiV8Bindings::Install(const String& legacy_dom_shim_source) {
   return script->Run(context).ToLocal(&result);
 }
 
+void UiAiV8Bindings::AttachToFrameView(LocalFrameView& frame_view) {
+  DetachFromFrameView();
+  frame_view_ = &frame_view;
+  if (commit_scheduled_)
+    ScheduleFrameCommit();
+}
+
+void UiAiV8Bindings::DetachFromFrameView() {
+  weak_factory_.InvalidateWeakPtrs();
+  if (frame_view_ && frame_commit_task_enqueued_) {
+    // Start-of-lifecycle tasks are one-shot and hold only a WeakPtr, so
+    // invalidating the factory makes a queued closure a no-op.
+  }
+  frame_commit_task_enqueued_ = false;
+  frame_view_ = nullptr;
+}
+
+void UiAiV8Bindings::ScheduleFrameCommit() {
+  if (!frame_view_ || frame_commit_task_enqueued_ || !commit_scheduled_)
+    return;
+  frame_commit_task_enqueued_ = true;
+  frame_view_->EnqueueStartOfLifecycleTask(
+      base::BindOnce(&UiAiV8Bindings::RunScheduledCommit,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void UiAiV8Bindings::RunScheduledCommit() {
+  frame_commit_task_enqueued_ = false;
+  CommitBeforeFrame();
+}
+
 bool UiAiV8Bindings::CommitBeforeFrame() {
   if (!script_state_ || script_state_->ContextIsEmpty() || !commit_scheduled_)
     return false;
 
   ScriptState::Scope scope(script_state_);
   commit_scheduled_ = false;
-  ui_ai::RuntimeFrameResult result = ui_ai::runtime_commit_batch(*runtime_);
+  ui_ai::RuntimeFrameResult result;
+  try {
+    result = ui_ai::runtime_commit_batch(*runtime_);
+  } catch (const std::exception& exception) {
+    commit_scheduled_ = true;
+    ThrowException(exception.what());
+    return false;
+  }
 
   if (result.dirty_flag != 0 && frame_invalidation_) {
     frame_invalidation_.Run(result.dirty_flag, result.layout_generation);
@@ -188,6 +228,7 @@ void UiAiV8Bindings::DispatchPointerEvent(float x,
   ScriptState::Scope scope(script_state_);
   ui_ai::runtime_dispatch_pointer(*runtime_, x, y, rust::Str(kind));
   commit_scheduled_ = true;
+  ScheduleFrameCommit();
 }
 
 void UiAiV8Bindings::DispatchInputEvent(uint32_t node_idx,
@@ -198,6 +239,7 @@ void UiAiV8Bindings::DispatchInputEvent(uint32_t node_idx,
   ui_ai::runtime_dispatch_input(*runtime_, node_idx,
                                 ToRustStr(value.Utf8().data()));
   commit_scheduled_ = true;
+  ScheduleFrameCommit();
 }
 
 void UiAiV8Bindings::DispatchChangeEvent(uint32_t node_idx,
@@ -208,6 +250,7 @@ void UiAiV8Bindings::DispatchChangeEvent(uint32_t node_idx,
   ui_ai::runtime_dispatch_change(*runtime_, node_idx,
                                  ToRustStr(value.Utf8().data()));
   commit_scheduled_ = true;
+  ScheduleFrameCommit();
 }
 
 void UiAiV8Bindings::DispatchSubmit(uint32_t node_idx) {
@@ -216,6 +259,7 @@ void UiAiV8Bindings::DispatchSubmit(uint32_t node_idx) {
   ScriptState::Scope scope(script_state_);
   ui_ai::runtime_dispatch_submit(*runtime_, node_idx);
   commit_scheduled_ = true;
+  ScheduleFrameCommit();
 }
 
 bool UiAiV8Bindings::RequiresBlinkFallback() const {
@@ -333,6 +377,7 @@ void UiAiV8Bindings::SignalSetCallback(
     ui_ai::runtime_signal_set(*self->runtime_, ToRustStr(name),
                               ToRustStr(value));
     self->commit_scheduled_ = true;
+    self->ScheduleFrameCommit();
   } catch (const std::exception& exception) {
     self->ThrowException(exception.what());
   }
@@ -485,6 +530,7 @@ void UiAiV8Bindings::QueueValueCallback(
     const std::string value = self->ToUtf8(info[1]);
     ui_ai::runtime_queue_value(*self->runtime_, *index, ToRustStr(value));
     self->commit_scheduled_ = true;
+    self->ScheduleFrameCommit();
   } catch (const std::exception& exception) {
     self->ThrowException(exception.what());
   }
@@ -542,8 +588,10 @@ void UiAiV8Bindings::SetEventBatchCallback(
 void UiAiV8Bindings::ScheduleCommitCallback(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   UiAiV8Bindings* self = FromCallback(info);
-  if (self)
+  if (self) {
     self->commit_scheduled_ = true;
+    self->ScheduleFrameCommit();
+  }
 }
 
 void UiAiV8Bindings::DispatchClickCallback(
@@ -579,6 +627,7 @@ void UiAiV8Bindings::DispatchClickCallback(
       *self->runtime_, static_cast<float>(x + width / 2),
       static_cast<float>(y + height / 2), rust::Str("click"));
   self->commit_scheduled_ = true;
+  self->ScheduleFrameCommit();
 }
 
 }  // namespace blink
