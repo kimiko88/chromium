@@ -80,7 +80,17 @@ bool UiAiDocumentRuntime::Install(
     std::unique_ptr<UiAiV8Bindings> bindings,
     const String& legacy_dom_shim_source) {
   Dispose();
-  if (!bindings || !bindings->Install(legacy_dom_shim_source))
+  if (!bindings)
+    return false;
+
+  // Validate the effective initial scene before exposing a host object or
+  // executing the legacy shim. A paint miss here must be a side-effect-free
+  // Blink fallback: unsupported controls, images, borders, effects or
+  // malformed PaintOps must never leave a facade installed over a Blink page.
+  if (!bindings->BuildPaintFrame())
+    return false;
+
+  if (!bindings->Install(legacy_dom_shim_source))
     return false;
   bindings_ = std::move(bindings);
   return true;
