@@ -22,6 +22,7 @@
 #include "third_party/skia/include/core/SkColor.h"
 #include "third_party/skia/include/core/SkDocument.h"
 #include "third_party/skia/include/core/SkFontMgr.h"
+#include "third_party/skia/include/core/SkFontStyle.h"
 #include "third_party/skia/include/core/SkImageFilters.h"
 #include "third_party/skia/include/core/SkMaskFilter.h"
 #include "third_party/skia/include/core/SkPaint.h"
@@ -153,22 +154,60 @@ class CanvasStateStack final {
 
 bool ShapeAndDrawText(SkCanvas* canvas,
                       const DecodedOp& op,
-                      const std::string& text) {
+                      const std::string& text,
+                      bool require_complete_output) {
   if (text.empty())
     return true;
+
+  const bool valid_font_size =
+      op.values[0] > 0.0f && std::isfinite(op.values[0]);
+  const bool valid_font_weight =
+      op.values[1] > 0.0f && op.values[1] <= 1000.0f &&
+      std::isfinite(op.values[1]);
+  const bool valid_max_lines =
+      op.values[2] == 0.0f ||
+      (op.values[2] >= 1.0f &&
+       std::floor(op.values[2]) == op.values[2]);
+  const bool valid_text_style =
+      op.flags <= 3 && valid_font_size && valid_font_weight &&
+      valid_max_lines;
+  if (require_complete_output && !valid_text_style)
+    return false;
 
   auto font_collection = sk_make_sp<skia::textlayout::FontCollection>();
   font_collection->setDefaultFontManager(SkFontMgr::RefDefault());
 
   skia::textlayout::ParagraphStyle paragraph_style;
-  paragraph_style.setTextAlign(skia::textlayout::TextAlign::kStart);
+  switch (op.flags <= 3 ? op.flags : 0) {
+    case 1:
+      paragraph_style.setTextAlign(skia::textlayout::TextAlign::kCenter);
+      break;
+    case 2:
+      paragraph_style.setTextAlign(skia::textlayout::TextAlign::kEnd);
+      break;
+    case 3:
+      paragraph_style.setTextAlign(skia::textlayout::TextAlign::kJustify);
+      break;
+    default:
+      paragraph_style.setTextAlign(skia::textlayout::TextAlign::kStart);
+      break;
+  }
+  if (valid_max_lines && op.values[2] > 0.0f)
+    paragraph_style.setMaxLines(static_cast<size_t>(op.values[2]));
+
   std::unique_ptr<skia::textlayout::ParagraphBuilder> builder =
       skia::textlayout::ParagraphBuilder::make(paragraph_style,
                                                font_collection);
   if (!builder)
     return false;
   skia::textlayout::TextStyle text_style;
-  text_style.setFontSize(op.values[0] > 0.0f ? op.values[0] : 16.0f);
+  text_style.setFontSize(valid_font_size ? op.values[0] : 16.0f);
+  const int font_weight = valid_font_weight
+      ? static_cast<int>(std::lround(op.values[1]))
+      : SkFontStyle::kNormal_Weight;
+  text_style.setFontStyle(SkFontStyle(
+      font_weight, SkFontStyle::kNormal_Width,
+      SkFontStyle::kUpright_Slant));
   text_style.setColor(ToSkColor(op.color));
   builder->pushStyle(text_style);
   builder->addText(text.data(), text.size());
@@ -233,6 +272,13 @@ bool UiaiPaintController::Replay(
         break;
       }
       case 4: {  // DrawDropShadow
+        // CSS shadow strings are retained in the data arena but are not yet
+        // parsed into offsets, spread and color. The strict compositor path
+        // must not silently replace them with a generic blur rectangle.
+        if (require_complete_output &&
+            (op.data_len != 0 || op.values[3] != 0.0f)) {
+          return false;
+        }
         const float blur = std::max(0.0f, op.values[2]);
         paint.setMaskFilter(SkMaskFilter::MakeBlur(
             SkBlurStyle::kNormal, blur));
@@ -252,8 +298,8 @@ bool UiaiPaintController::Replay(
         break;
       }
       case 6:  // DrawTextRun; SkParagraph performs shaping and line breaking.
-        if (!ShapeAndDrawText(canvas, op, Payload(data, op)) &&
-            require_complete_output) {
+        if (!ShapeAndDrawText(canvas, op, Payload(data, op),
+                              require_complete_output)) {
           return false;
         }
         break;
