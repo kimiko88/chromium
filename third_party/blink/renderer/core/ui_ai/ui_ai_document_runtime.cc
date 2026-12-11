@@ -93,6 +93,10 @@ bool UiAiDocumentRuntime::RequiresBlinkFallback() const {
   return !bindings_ || bindings_->RequiresBlinkFallback();
 }
 
+bool UiAiDocumentRuntime::UpdateViewportConstraints(float width, float height) {
+  return bindings_ && bindings_->UpdateViewportConstraints(width, height);
+}
+
 uint64_t UiAiDocumentRuntime::PaintGeneration() const {
   return bindings_ ? bindings_->PaintGeneration() : 0;
 }
