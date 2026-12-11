@@ -104,7 +104,10 @@ fn number<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<f32> {
         _ => None,
     }
 }
-fn text<'a>(node: &LayoutNode<'a>, key: PropertyKey) -> Option<&'a str> {
+fn text<'node, 'data>(
+    node: &'node LayoutNode<'data>,
+    key: PropertyKey,
+) -> Option<&'node str> {
     match read_property(node, key)? {
         LayoutValue::Text(value) => Some(*value),
         LayoutValue::OwnedText(value) => Some(value.as_str()),
