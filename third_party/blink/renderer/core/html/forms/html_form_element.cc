@@ -25,6 +25,8 @@
 
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
 
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+
 #include <algorithm>
 #include <limits>
 
@@ -733,6 +735,18 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
   LocalFrame* frame = GetDocument().GetFrame();
   if (!frame || is_submitting_ || in_user_js_submit_event_) {
     return;
+  }
+
+  // Converted forms submit through the scene event queue rather than the
+  // original DOM form submission algorithm. This prevents a second navigation
+  // while JS handles the scene-level submit event.
+  if (LocalDOMWindow* window = GetDocument().domWindow()) {
+    if (UiAiDocumentRuntime* runtime =
+            UiAiDocumentRuntime::FromIfExists(*window);
+        runtime && runtime->IsActive() &&
+        runtime->DispatchSubmitForLegacyId(GetIdAttribute())) {
+      return;
+    }
   }
 
   if (!isConnected()) {
