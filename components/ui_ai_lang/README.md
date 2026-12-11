@@ -45,7 +45,7 @@ The legacy shim exposes only a small selector/event/property surface. It does no
 
 ## SGBIN profile notes
 
-The original 32-byte header has no theme-table offset, so this crate reserves versioned theme descriptors in the StringPool. Node identity is serialized through `PropertyKey::NodeId`. Boolean state bindings carry both the signal index and the gated property value in the eight-byte payload. String signals are validated in the in-memory model but are rejected by the v1 writer because the specified signal record has no lossless string-value field. See `SPEC_UIAI.md` for the precise profile.
+The original 32-byte header has no theme-table offset, so this crate reserves versioned theme and string-signal descriptors in the StringPool. Node identity is serialized through `PropertyKey::NodeId`. Boolean state bindings carry both the signal index and the gated property value in the eight-byte payload. String signals keep the 32-byte v1 signal record (kind=String, current_val=0) and refer to UTF-8 values through a `UIAI_SIGNAL_STRING_V1` StringPool descriptor. See `SPEC_UIAI.md` for the precise profile.
 
 ## Build and tests
 
