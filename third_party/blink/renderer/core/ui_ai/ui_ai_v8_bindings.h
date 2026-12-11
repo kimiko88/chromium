@@ -1,0 +1,117 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_UI_AI_UI_AI_V8_BINDINGS_H_
+#define THIRD_PARTY_BLINK_RENDERER_CORE_UI_AI_UI_AI_V8_BINDINGS_H_
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "base/functional/callback.h"
+#include "third_party/blink/renderer/core/core_export.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/blink/renderer/core/ui_ai/bridge.rs.h"
+#include "ui/gfx/geometry/size_f.h"
+#include "v8/include/v8.h"
+
+namespace blink {
+
+class ScriptState;
+
+// Installs window.__uiaiHost into one V8 context and owns its opaque Rust
+// RuntimeState. The owner must call CommitBeforeFrame() from the frame's
+// pre-render hook and destroy this object before its ScriptState/context.
+class CORE_EXPORT UiAiV8Bindings final {
+ public:
+  using TextMeasureCallback =
+      base::RepeatingCallback<std::optional<gfx::SizeF>(uint32_t, const String&)>;
+  using FrameInvalidationCallback =
+      base::RepeatingCallback<void(uint8_t dirty_flag, uint64_t layout_generation)>;
+
+  static std::unique_ptr<UiAiV8Bindings> CreateNative(
+      ScriptState*,
+      const std::string& canonical_source,
+      float viewport_width,
+      float viewport_height,
+      TextMeasureCallback,
+      FrameInvalidationCallback);
+
+  static std::unique_ptr<UiAiV8Bindings> CreateLegacy(
+      ScriptState*,
+      base::span<const uint8_t> blink_snapshot,
+      float viewport_width,
+      float viewport_height,
+      TextMeasureCallback,
+      FrameInvalidationCallback);
+
+  ~UiAiV8Bindings();
+
+  UiAiV8Bindings(const UiAiV8Bindings&) = delete;
+  UiAiV8Bindings& operator=(const UiAiV8Bindings&) = delete;
+
+  // Publishes window.__uiaiHost and evaluates the packaged shim source.
+  bool Install(const String& legacy_dom_shim_source);
+
+  // Called once from the pre-render scheduling point. All JS mutations
+  // queued since the last call are committed in one RuntimeState batch.
+  bool CommitBeforeFrame();
+
+  // Blink event ingress. Coordinates are CSS pixels in the scene viewport.
+  void DispatchPointerEvent(float x, float y, const char* kind);
+  void DispatchInputEvent(uint32_t node_idx, const String& value);
+  void DispatchChangeEvent(uint32_t node_idx, const String& value);
+  void DispatchSubmit(uint32_t node_idx);
+
+  bool RequiresBlinkFallback() const;
+
+ private:
+  UiAiV8Bindings(ScriptState*,
+                 rust::Box<ui_ai::UiAiRuntime>,
+                 TextMeasureCallback,
+                 FrameInvalidationCallback);
+
+  static UiAiV8Bindings* FromCallback(
+      const v8::FunctionCallbackInfo<v8::Value>&);
+
+  static void SignalGetCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void SignalSetCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void GetBoxCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void ResolveIdCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void QueryAttributeCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void GetNodeInfoCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void GetTextCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void GetValueCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void GetAttributeCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void HasClassCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void QueueTextCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void QueueValueCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void QueuePropertyCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void ToggleClassCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void SetEventBatchCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void ScheduleCommitCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+  static void DispatchClickCallback(const v8::FunctionCallbackInfo<v8::Value>&);
+
+  bool AddHostFunction(const char* name, v8::FunctionCallback);
+  void ThrowException(const std::string& message) const;
+  std::string ToUtf8(v8::Local<v8::Value>) const;
+  v8::Local<v8::Value> ParseJson(const std::string&) const;
+  void SetReturnJson(const v8::FunctionCallbackInfo<v8::Value>&,
+                     const std::string&) const;
+  void QueueText(uint32_t node_idx, const String& value);
+  void QueueInput(uint32_t node_idx, const String& value, bool change);
+
+  ScriptState* script_state_;
+  rust::Box<ui_ai::UiAiRuntime> runtime_;
+  TextMeasureCallback text_measure_;
+  FrameInvalidationCallback frame_invalidation_;
+  v8::Global<v8::Object> host_object_;
+  v8::Global<v8::Function> event_batch_callback_;
+  bool commit_scheduled_ = false;
+};
+
+}  // namespace blink
+
+#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_UI_AI_UI_AI_V8_BINDINGS_H_
