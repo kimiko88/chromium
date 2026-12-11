@@ -55,6 +55,20 @@ class UiAiDocumentHost final {
                                 int32_t force_deopt_count,
                                 uint64_t now_ms);
 
+  // Navigation fast path: after policy admission, map a hydrated App Shell
+  // snapshot for this storage partition/path. The caller can paint it before
+  // starting the page's JS bundle and later submit the hydrated delta.
+  DocumentMode DecideNavigationWithSnapshot(
+      const std::string& document_token,
+      const std::string& mime,
+      const std::string& origin,
+      const std::string& pathname,
+      const std::string& partition_key,
+      bool enable_uiai_engine,
+      int32_t force_deopt_count,
+      uint64_t now_ms,
+      bool* snapshot_mapped);
+
   bool ObserveSharedFlags(const std::string& document_token,
                           base::span<const uint32_t> shared_flags,
                           uint64_t now_ms,
@@ -108,6 +122,15 @@ class UiAiDocumentHost final {
                     std::vector<uint8_t>* op_bytes,
                     std::vector<uint8_t>* data_bytes);
 
+  // Paints the first App Shell frame directly from the read-only mmap instead
+  // of copying the SGBIN into an intermediate vector before parsing it.
+  bool PrepareFrameFromMappedSnapshot(
+      const std::string& document_token,
+      float viewport_width,
+      float viewport_height,
+      std::vector<uint8_t>* op_bytes,
+      std::vector<uint8_t>* data_bytes);
+
   bool UpdateCompositorOnly(
       const std::string& document_token,
       base::span<const uiai::SignalOverride> signal_overrides,
@@ -124,7 +147,7 @@ class UiAiDocumentHost final {
   std::vector<uint8_t> RenderToSkPdf(
       base::span<const uint8_t> effective_sgbin,
       float page_width_pt,
-      float page_height_pt) const;
+      float page_height_pt);
 
  private:
   base::FilePath SnapshotPath(const std::string& partition_key,
@@ -137,6 +160,7 @@ class UiAiDocumentHost final {
   RuntimeDeoptCallback runtime_deopt_callback_;
   UiaiPaintController paint_controller_;
   uint64_t layout_invocations_ = 0;
+  bool policy_cache_loaded_ = false;
   DocumentMode mode_ = DocumentMode::kProbing;
 };
 
