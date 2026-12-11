@@ -696,7 +696,7 @@ void HTMLTextAreaElement::SetValueCommon(const String& new_value,
         if (UiAiDocumentRuntime* runtime =
                 UiAiDocumentRuntime::FromIfExists(*window);
             runtime && runtime->IsActive()) {
-          runtime->DispatchInputForLegacyId(GetIdAttribute(), value_);
+          runtime->DispatchInputForLegacyControl(GetIdAttribute(), GetName(), value_);
         }
       }
       DispatchInputEvent();
