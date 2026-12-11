@@ -836,7 +836,10 @@ impl RuntimeState {
 
     fn dispatch_value_event(&mut self, node_idx: usize, value: String, event_type: &str) -> Result<(), RuntimeError> {
         self.ensure_node(node_idx)?;
-        self.dynamic_patches.for_node_mut(node_idx).value = Some(value.clone());
+        self.pending.push_back(Mutation::SetValue {
+            node_idx,
+            value: value.clone(),
+        });
         let node = &self.nodes[node_idx];
         self.events.push_back(BridgeEvent {
             event_type: event_type.into(),
