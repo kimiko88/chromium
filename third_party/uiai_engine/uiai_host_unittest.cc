@@ -63,7 +63,7 @@ TEST(UiaiPaintControllerTest, RasterizesRectGradientAndClipWithExactPixels) {
   UiaiPaintController controller;
   std::vector<uint8_t> operations;
   const std::array<float, 4> red_card = {0, 0, 16, 16};
-  AppendOp(&operations, 1, red_card, EmptyValues(), 0xffff0000);
+  AppendOp(&operations, 1, red_card, EmptyValues(), 0xff0000ff);
 
   const std::array<float, 4> gradient_bounds = {20, 20, 20, 20};
   auto gradient_values = EmptyValues();
@@ -72,12 +72,12 @@ TEST(UiaiPaintControllerTest, RasterizesRectGradientAndClipWithExactPixels) {
   gradient_values[2] = 39.5f;
   gradient_values[3] = 30.5f;
   AppendOp(&operations, 3, gradient_bounds, gradient_values,
-           0xffff0000, 0xff0000ff);
+           0xff0000ff, 0x0000ffff);
 
   const std::array<float, 4> clip_bounds = {45, 0, 10, 20};
   AppendOp(&operations, 12, clip_bounds, EmptyValues(), 0);
   const std::array<float, 4> green_rect = {40, 0, 20, 20};
-  AppendOp(&operations, 1, green_rect, EmptyValues(), 0xff00ff00);
+  AppendOp(&operations, 1, green_rect, EmptyValues(), 0x00ff00ff);
   AppendOp(&operations, 13, {}, EmptyValues(), 0);
 
   auto surface = SkSurface::MakeRasterN32Premul(64, 48);
@@ -100,7 +100,7 @@ TEST(UiaiPaintControllerTest, ProducesNonEmptyNativePdf) {
   UiaiPaintController controller;
   std::vector<uint8_t> operations;
   const std::array<float, 4> bounds = {10, 10, 90, 50};
-  AppendOp(&operations, 1, bounds, EmptyValues(), 0xff336699);
+  AppendOp(&operations, 1, bounds, EmptyValues(), 0x336699ff);
 
   const std::vector<uint8_t> pdf =
       controller.RenderToSkPdf(operations, {}, 120, 80);
