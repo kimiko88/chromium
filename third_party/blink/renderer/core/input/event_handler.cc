@@ -1111,6 +1111,17 @@ void EventHandler::HandleMouseLeaveEvent(const WebMouseEvent& event) {
   TRACE_EVENT0("blink", "EventHandler::handleMouseLeaveEvent");
   DCHECK(event.GetType() == WebInputEvent::Type::kMouseLeave);
 
+  if (LocalDOMWindow* window = frame_->DomWindow()) {
+    if (UiAiDocumentRuntime* runtime =
+            UiAiDocumentRuntime::FromIfExists(*window);
+        runtime && runtime->IsActive()) {
+      const gfx::PointF& position = event.PositionInWidget();
+      runtime->DispatchPointerEvent(position.x(), position.y(), "pointerleave");
+      pointer_event_manager_->RemoveLastMousePosition();
+      return;
+    }
+  }
+
   Page* page = frame_->GetPage();
   if (page)
     page->GetChromeClient().ClearToolTip(*frame_);
@@ -1327,7 +1338,8 @@ WebInputEventResult EventHandler::HandleMouseReleaseEvent(
       mouse_event_manager_->ReleaseMousePress();
       mouse_event_manager_->SetLastKnownMousePosition(mouse_event);
       mouse_event_manager_->HandleMouseReleaseEventUpdateStates();
-      if (mouse_event.button == WebPointerProperties::Button::kLeft) {
+      if (mouse_event.button == WebPointerProperties::Button::kLeft &&
+          !mouse_event.FromTouch()) {
         const gfx::PointF& position = mouse_event.PositionInWidget();
         runtime->DispatchPointerEvent(position.x(), position.y(), "click");
       }
