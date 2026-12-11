@@ -4,7 +4,10 @@
 
 #include "third_party/uiai_engine/uiai_paint_controller.h"
 
+#include <array>
+#include <bit>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "third_party/skia/include/core/SkColor.h"
@@ -75,7 +78,7 @@ TEST(UiaiPaintControllerTest, RasterizesRectGradientAndClipWithExactPixels) {
   AppendOp(&operations, 1, green_rect, EmptyValues(), 0xff00ff00);
   AppendOp(&operations, 13, {}, EmptyValues(), 0);
 
-  auto surface = SkSurfaces::RasterN32Premul(64, 48);
+  auto surface = SkSurface::MakeRasterN32Premul(64, 48);
   ASSERT_TRUE(surface);
   SkCanvas* canvas = surface->getCanvas();
   canvas->clear(SK_ColorTRANSPARENT);
@@ -108,7 +111,7 @@ TEST(UiaiPaintControllerTest, RejectsUnbalancedPushPopAndTruncatedRecords) {
   UiaiPaintController controller;
   std::vector<uint8_t> operations;
   AppendOp(&operations, 12, {0, 0, 10, 10}, EmptyValues(), 0);
-  auto surface = SkSurfaces::RasterN32Premul(16, 16);
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
   ASSERT_TRUE(surface);
   EXPECT_FALSE(controller.Replay(operations, {}, surface->getCanvas()));
 
