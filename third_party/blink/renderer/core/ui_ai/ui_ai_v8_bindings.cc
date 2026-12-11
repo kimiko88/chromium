@@ -1,0 +1,583 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_v8_bindings.h"
+
+#include <cmath>
+#include <limits>
+#include <string>
+#include <utility>
+
+#include "base/containers/span.h"
+#include "third_party/blink/renderer/platform/bindings/script_state.h"
+#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
+#include "v8/include/v8-json.h"
+
+namespace blink {
+namespace {
+
+rust::Str ToRustStr(const std::string& value) {
+  return rust::Str(value.data(), value.size());
+}
+
+std::string FromRustString(const rust::String& value) {
+  return std::string(value.data(), value.size());
+}
+
+v8::Local<v8::String> JsonString(v8::Isolate* isolate,
+                                 const std::string& json) {
+  return V8String(isolate, String::FromUTF8(json));
+}
+
+std::optional<uint32_t> ToUint32(v8::Local<v8::Value> value,
+                                 v8::Local<v8::Context> context) {
+  if (!value->IsNumber())
+    return std::nullopt;
+  const double number = value->NumberValue(context).FromMaybe(-1);
+  if (!std::isfinite(number) || number < 0 ||
+      number > std::numeric_limits<uint32_t>::max() ||
+      std::floor(number) != number) {
+    return std::nullopt;
+  }
+  return static_cast<uint32_t>(number);
+}
+
+}  // namespace
+
+std::unique_ptr<UiAiV8Bindings> UiAiV8Bindings::CreateNative(
+    ScriptState* script_state,
+    const std::string& canonical_source,
+    float viewport_width,
+    float viewport_height,
+    TextMeasureCallback text_measure,
+    FrameInvalidationCallback frame_invalidation) {
+  CHECK(script_state);
+  auto runtime = ui_ai::create_native_runtime(
+      ToRustStr(canonical_source), viewport_width, viewport_height);
+  return std::unique_ptr<UiAiV8Bindings>(new UiAiV8Bindings(
+      script_state, std::move(runtime), std::move(text_measure),
+      std::move(frame_invalidation)));
+}
+
+std::unique_ptr<UiAiV8Bindings> UiAiV8Bindings::CreateLegacy(
+    ScriptState* script_state,
+    base::span<const uint8_t> blink_snapshot,
+    float viewport_width,
+    float viewport_height,
+    TextMeasureCallback text_measure,
+    FrameInvalidationCallback frame_invalidation) {
+  CHECK(script_state);
+  auto runtime = ui_ai::create_legacy_runtime(
+      rust::Slice<const uint8_t>(blink_snapshot.data(), blink_snapshot.size()),
+      viewport_width, viewport_height);
+  return std::unique_ptr<UiAiV8Bindings>(new UiAiV8Bindings(
+      script_state, std::move(runtime), std::move(text_measure),
+      std::move(frame_invalidation)));
+}
+
+UiAiV8Bindings::UiAiV8Bindings(
+    ScriptState* script_state,
+    rust::Box<ui_ai::UiAiRuntime> runtime,
+    TextMeasureCallback text_measure,
+    FrameInvalidationCallback frame_invalidation)
+    : script_state_(script_state),
+      runtime_(std::move(runtime)),
+      text_measure_(std::move(text_measure)),
+      frame_invalidation_(std::move(frame_invalidation)) {}
+
+UiAiV8Bindings::~UiAiV8Bindings() {
+  event_batch_callback_.Reset();
+  host_object_.Reset();
+  script_state_ = nullptr;
+}
+
+bool UiAiV8Bindings::Install(const String& legacy_dom_shim_source) {
+  if (!script_state_ || script_state_->ContextIsEmpty())
+    return false;
+
+  ScriptState::Scope scope(script_state_);
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  v8::Local<v8::Context> context = script_state_->GetContext();
+  v8::Local<v8::Object> host = v8::Object::New(isolate);
+
+  host_object_.Reset(isolate, host);
+  const struct {
+    const char* name;
+    v8::FunctionCallback callback;
+  } functions[] = {
+      {"signalGet", SignalGetCallback},
+      {"queueSignal", SignalSetCallback},
+      {"getBox", GetBoxCallback},
+      {"resolveId", ResolveIdCallback},
+      {"queryLegacyAttribute", QueryAttributeCallback},
+      {"getNodeInfo", GetNodeInfoCallback},
+      {"getText", GetTextCallback},
+      {"getValue", GetValueCallback},
+      {"getAttribute", GetAttributeCallback},
+      {"hasClass", HasClassCallback},
+      {"queueText", QueueTextCallback},
+      {"queueValue", QueueValueCallback},
+      {"queueProperty", QueuePropertyCallback},
+      {"queueToggleClass", ToggleClassCallback},
+      {"setEventBatchCallback", SetEventBatchCallback},
+      {"scheduleCommit", ScheduleCommitCallback},
+      {"dispatchClick", DispatchClickCallback},
+  };
+
+  for (const auto& entry : functions) {
+    v8::Local<v8::Function> function;
+    if (!v8::Function::New(context, entry.callback,
+                           v8::External::New(isolate, this))
+             .ToLocal(&function)) {
+      return false;
+    }
+    if (!host->Set(context, V8AtomicString(isolate, entry.name), function)
+             .FromMaybe(false)) {
+      return false;
+    }
+  }
+
+  if (!context->Global()
+           ->Set(context, V8AtomicString(isolate, "__uiaiHost"), host)
+           .FromMaybe(false)) {
+    return false;
+  }
+
+  v8::Local<v8::String> source = V8String(isolate, legacy_dom_shim_source);
+  v8::Local<v8::Script> script;
+  if (!v8::Script::Compile(context, source).ToLocal(&script))
+    return false;
+  v8::Local<v8::Value> result;
+  return script->Run(context).ToLocal(&result);
+}
+
+bool UiAiV8Bindings::CommitBeforeFrame() {
+  if (!script_state_ || script_state_->ContextIsEmpty() || !commit_scheduled_)
+    return false;
+
+  ScriptState::Scope scope(script_state_);
+  commit_scheduled_ = false;
+  ui_ai::RuntimeFrameResult result = ui_ai::runtime_commit_batch(*runtime_);
+
+  if (result.dirty_flag != 0 && frame_invalidation_) {
+    frame_invalidation_.Run(result.dirty_flag, result.layout_generation);
+  }
+
+  if (!result.events_json.empty() && !event_batch_callback_.IsEmpty()) {
+    v8::Isolate* isolate = script_state_->GetIsolate();
+    v8::Local<v8::Context> context = script_state_->GetContext();
+    v8::Local<v8::Function> callback =
+        event_batch_callback_.Get(isolate);
+    v8::Local<v8::Value> event_batch =
+        ParseJson(FromRustString(result.events_json));
+    v8::Local<v8::Value> argv[] = {event_batch};
+    v8::Local<v8::Value> ignored;
+    if (!callback->Call(context, context->Global(), 1, argv).ToLocal(&ignored))
+      return false;
+  }
+  return true;
+}
+
+void UiAiV8Bindings::DispatchPointerEvent(float x,
+                                         float y,
+                                         const char* kind) {
+  if (!script_state_)
+    return;
+  ScriptState::Scope scope(script_state_);
+  ui_ai::runtime_dispatch_pointer(*runtime_, x, y, rust::Str(kind));
+  commit_scheduled_ = true;
+}
+
+void UiAiV8Bindings::DispatchInputEvent(uint32_t node_idx,
+                                        const String& value) {
+  if (!script_state_)
+    return;
+  ScriptState::Scope scope(script_state_);
+  ui_ai::runtime_dispatch_input(*runtime_, node_idx,
+                                ToRustStr(value.Utf8().data()));
+  commit_scheduled_ = true;
+}
+
+void UiAiV8Bindings::DispatchChangeEvent(uint32_t node_idx,
+                                         const String& value) {
+  if (!script_state_)
+    return;
+  ScriptState::Scope scope(script_state_);
+  ui_ai::runtime_dispatch_change(*runtime_, node_idx,
+                                 ToRustStr(value.Utf8().data()));
+  commit_scheduled_ = true;
+}
+
+void UiAiV8Bindings::DispatchSubmit(uint32_t node_idx) {
+  if (!script_state_)
+    return;
+  ScriptState::Scope scope(script_state_);
+  ui_ai::runtime_dispatch_submit(*runtime_, node_idx);
+  commit_scheduled_ = true;
+}
+
+bool UiAiV8Bindings::RequiresBlinkFallback() const {
+  return ui_ai::runtime_requires_blink_fallback(*runtime_);
+}
+
+UiAiV8Bindings* UiAiV8Bindings::FromCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  if (info.Data().IsEmpty() || !info.Data()->IsExternal())
+    return nullptr;
+  return static_cast<UiAiV8Bindings*>(
+      info.Data().As<v8::External>()->Value());
+}
+
+void UiAiV8Bindings::ThrowException(const std::string& message) const {
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  isolate->ThrowException(v8::Exception::Error(
+      V8String(isolate, String::FromUTF8(message))));
+}
+
+std::string UiAiV8Bindings::ToUtf8(v8::Local<v8::Value> value) const {
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  v8::String::Utf8Value utf8(isolate, value);
+  if (!*utf8)
+    return {};
+  return std::string(*utf8, static_cast<size_t>(utf8.length()));
+}
+
+v8::Local<v8::Value> UiAiV8Bindings::ParseJson(
+    const std::string& json) const {
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  v8::Local<v8::Context> context = script_state_->GetContext();
+  v8::Local<v8::Value> parsed;
+  if (!v8::JSON::Parse(context, JsonString(isolate, json)).ToLocal(&parsed))
+    return v8::Null(isolate);
+  return parsed;
+}
+
+void UiAiV8Bindings::SetReturnJson(
+    const v8::FunctionCallbackInfo<v8::Value>& info,
+    const std::string& json) const {
+  info.GetReturnValue().Set(ParseJson(json));
+}
+
+void UiAiV8Bindings::QueueText(uint32_t node_idx, const String& value) {
+  const std::string utf8(value.Utf8().data());
+  ui_ai::runtime_queue_text(*runtime_, node_idx, ToRustStr(utf8));
+  if (!text_measure_) {
+    throw std::runtime_error(
+        "textContent update requires a Blink shaping/measurement callback");
+  }
+  std::optional<gfx::SizeF> size = text_measure_.Run(node_idx, value);
+  if (!size) {
+    throw std::runtime_error("Blink could not measure the updated UI-AI text");
+  }
+  ui_ai::runtime_set_text_metrics(*runtime_, node_idx, size->width(),
+                                  size->height());
+  commit_scheduled_ = true;
+}
+
+void UiAiV8Bindings::QueueInput(uint32_t node_idx,
+                               const String& value,
+                               bool change) {
+  const std::string utf8(value.Utf8().data());
+  if (change) {
+    ui_ai::runtime_dispatch_change(*runtime_, node_idx, ToRustStr(utf8));
+  } else {
+    ui_ai::runtime_dispatch_input(*runtime_, node_idx, ToRustStr(utf8));
+  }
+  commit_scheduled_ = true;
+}
+
+bool UiAiV8Bindings::AddHostFunction(const char* name,
+                                    v8::FunctionCallback callback) {
+  if (!script_state_ || host_object_.IsEmpty())
+    return false;
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  v8::Local<v8::Context> context = script_state_->GetContext();
+  v8::Local<v8::Function> function;
+  if (!v8::Function::New(context, callback,
+                         v8::External::New(isolate, this))
+           .ToLocal(&function)) {
+    return false;
+  }
+  return host_object_.Get(isolate)
+      ->Set(context, V8AtomicString(isolate, name), function)
+      .FromMaybe(false);
+}
+
+void UiAiV8Bindings::SignalGetCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1)
+    return;
+  const std::string name = self->ToUtf8(info[0]);
+  self->SetReturnJson(info, FromRustString(
+      ui_ai::runtime_signal_get(*self->runtime_, ToRustStr(name))));
+}
+
+void UiAiV8Bindings::SignalSetCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 2)
+    return;
+  try {
+    const std::string name = self->ToUtf8(info[0]);
+    std::string value;
+    if (info[1]->IsString()) {
+      value = self->ToUtf8(info[1]);
+    } else if (info[1]->IsBoolean()) {
+      value = info[1]->BooleanValue(info.GetIsolate()) ? "true" : "false";
+    } else {
+      value = self->ToUtf8(info[1]);
+    }
+    ui_ai::runtime_signal_set(*self->runtime_, ToRustStr(name),
+                              ToRustStr(value));
+    self->commit_scheduled_ = true;
+  } catch (const std::exception& exception) {
+    self->ThrowException(exception.what());
+  }
+}
+
+void UiAiV8Bindings::GetBoxCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1)
+    return;
+  std::string json = "null";
+  if (info[0]->IsNumber()) {
+    auto index = ToUint32(info[0], self->script_state_->GetContext());
+    if (index) {
+      json = FromRustString(
+          ui_ai::runtime_get_box_for_node(*self->runtime_, *index));
+    }
+  } else {
+    const std::string id = self->ToUtf8(info[0]);
+    json = FromRustString(
+        ui_ai::runtime_get_box(*self->runtime_, ToRustStr(id)));
+  }
+  self->SetReturnJson(info, json);
+}
+
+void UiAiV8Bindings::ResolveIdCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1)
+    return;
+  const std::string id = self->ToUtf8(info[0]);
+  const int64_t index =
+      ui_ai::runtime_resolve_id(*self->runtime_, ToRustStr(id));
+  if (index < 0) {
+    info.GetReturnValue().Set(v8::Null(info.GetIsolate()));
+  } else {
+    info.GetReturnValue().Set(v8::Number::New(info.GetIsolate(), index));
+  }
+}
+
+void UiAiV8Bindings::QueryAttributeCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1)
+    return;
+  const std::string name = self->ToUtf8(info[0]);
+  const std::string value = info.Length() > 1 ? self->ToUtf8(info[1]) : "";
+  self->SetReturnJson(info, FromRustString(
+      ui_ai::runtime_query_attribute(*self->runtime_, ToRustStr(name),
+                                     ToRustStr(value))));
+}
+
+void UiAiV8Bindings::GetNodeInfoCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1)
+    return;
+  auto index = ToUint32(info[0], self->script_state_->GetContext());
+  if (!index) {
+    info.GetReturnValue().Set(v8::Null(info.GetIsolate()));
+    return;
+  }
+  self->SetReturnJson(info, FromRustString(
+      ui_ai::runtime_get_node_info(*self->runtime_, *index)));
+}
+
+void UiAiV8Bindings::GetTextCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1)
+    return;
+  auto index = ToUint32(info[0], self->script_state_->GetContext());
+  if (!index) {
+    info.GetReturnValue().Set(v8::Null(info.GetIsolate()));
+    return;
+  }
+  self->SetReturnJson(info, FromRustString(
+      ui_ai::runtime_get_text(*self->runtime_, *index)));
+}
+
+void UiAiV8Bindings::GetValueCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1)
+    return;
+  auto index = ToUint32(info[0], self->script_state_->GetContext());
+  if (!index) {
+    info.GetReturnValue().Set(v8::Null(info.GetIsolate()));
+    return;
+  }
+  self->SetReturnJson(info, FromRustString(
+      ui_ai::runtime_get_value(*self->runtime_, *index)));
+}
+
+void UiAiV8Bindings::GetAttributeCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 2)
+    return;
+  auto index = ToUint32(info[0], self->script_state_->GetContext());
+  if (!index) {
+    info.GetReturnValue().Set(v8::Null(info.GetIsolate()));
+    return;
+  }
+  const std::string name = self->ToUtf8(info[1]);
+  self->SetReturnJson(info, FromRustString(
+      ui_ai::runtime_get_attribute(*self->runtime_, *index,
+                                   ToRustStr(name))));
+}
+
+void UiAiV8Bindings::HasClassCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 2)
+    return;
+  auto index = ToUint32(info[0], self->script_state_->GetContext());
+  if (!index) {
+    info.GetReturnValue().Set(false);
+    return;
+  }
+  const std::string class_name = self->ToUtf8(info[1]);
+  info.GetReturnValue().Set(ui_ai::runtime_has_class(
+      *self->runtime_, *index, ToRustStr(class_name)));
+}
+
+void UiAiV8Bindings::QueueTextCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 2)
+    return;
+  try {
+    auto index = ToUint32(info[0], self->script_state_->GetContext());
+    if (!index)
+      throw std::runtime_error("invalid UI-AI node index");
+    self->QueueText(*index, String::FromUTF8(self->ToUtf8(info[1])));
+  } catch (const std::exception& exception) {
+    self->ThrowException(exception.what());
+  }
+}
+
+void UiAiV8Bindings::QueueValueCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 2)
+    return;
+  try {
+    auto index = ToUint32(info[0], self->script_state_->GetContext());
+    if (!index)
+      throw std::runtime_error("invalid UI-AI node index");
+    const std::string value = self->ToUtf8(info[1]);
+    ui_ai::runtime_queue_value(*self->runtime_, *index, ToRustStr(value));
+    self->commit_scheduled_ = true;
+  } catch (const std::exception& exception) {
+    self->ThrowException(exception.what());
+  }
+}
+
+void UiAiV8Bindings::QueuePropertyCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 3)
+    return;
+  try {
+    auto index = ToUint32(info[0], self->script_state_->GetContext());
+    if (!index)
+      throw std::runtime_error("invalid UI-AI node index");
+    const std::string property = self->ToUtf8(info[1]);
+    const std::string value = self->ToUtf8(info[2]);
+    ui_ai::runtime_queue_property(*self->runtime_, *index,
+                                  ToRustStr(property), ToRustStr(value));
+    self->commit_scheduled_ = true;
+  } catch (const std::exception& exception) {
+    self->ThrowException(exception.what());
+  }
+}
+
+void UiAiV8Bindings::ToggleClassCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 2)
+    return;
+  try {
+    auto index = ToUint32(info[0], self->script_state_->GetContext());
+    if (!index)
+      throw std::runtime_error("invalid UI-AI node index");
+    const std::string class_name = self->ToUtf8(info[1]);
+    int8_t force = -1;
+    if (info.Length() > 2 && info[2]->IsBoolean())
+      force = info[2]->BooleanValue(info.GetIsolate()) ? 1 : 0;
+    ui_ai::runtime_toggle_class(*self->runtime_, *index,
+                                ToRustStr(class_name), force);
+    self->commit_scheduled_ = true;
+  } catch (const std::exception& exception) {
+    self->ThrowException(exception.what());
+  }
+}
+
+void UiAiV8Bindings::SetEventBatchCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1 || !info[0]->IsFunction())
+    return;
+  self->event_batch_callback_.Reset(
+      info.GetIsolate(), info[0].As<v8::Function>());
+}
+
+void UiAiV8Bindings::ScheduleCommitCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (self)
+    self->commit_scheduled_ = true;
+}
+
+void UiAiV8Bindings::DispatchClickCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  UiAiV8Bindings* self = FromCallback(info);
+  if (!self || info.Length() < 1)
+    return;
+  auto index = ToUint32(info[0], self->script_state_->GetContext());
+  if (!index)
+    return;
+  const std::string box =
+      FromRustString(ui_ai::runtime_get_box_for_node(*self->runtime_, *index));
+  v8::Local<v8::Value> parsed = self->ParseJson(box);
+  if (!parsed->IsObject())
+    return;
+  v8::Local<v8::Context> context = self->script_state_->GetContext();
+  v8::Local<v8::Object> object = parsed.As<v8::Object>();
+  v8::Local<v8::Value> x_value;
+  v8::Local<v8::Value> y_value;
+  v8::Local<v8::Value> w_value;
+  v8::Local<v8::Value> h_value;
+  if (!object->Get(context, V8AtomicString(info.GetIsolate(), "x")).ToLocal(&x_value) ||
+      !object->Get(context, V8AtomicString(info.GetIsolate(), "y")).ToLocal(&y_value) ||
+      !object->Get(context, V8AtomicString(info.GetIsolate(), "w")).ToLocal(&w_value) ||
+      !object->Get(context, V8AtomicString(info.GetIsolate(), "h")).ToLocal(&h_value)) {
+    return;
+  }
+  const double x = x_value->NumberValue(context).FromMaybe(0);
+  const double y = y_value->NumberValue(context).FromMaybe(0);
+  const double width = w_value->NumberValue(context).FromMaybe(0);
+  const double height = h_value->NumberValue(context).FromMaybe(0);
+  ui_ai::runtime_dispatch_pointer(
+      *self->runtime_, static_cast<float>(x + width / 2),
+      static_cast<float>(y + height / 2), rust::Str("click"));
+  self->commit_scheduled_ = true;
+}
+
+}  // namespace blink
