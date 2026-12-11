@@ -323,6 +323,7 @@ pub struct RuntimeState {
     layout: LayoutResult,
     absolute_boxes: Vec<LayoutBox>,
     layout_generation: u64,
+    paint_generation: u64,
     pending: VecDeque<Mutation>,
     events: VecDeque<BridgeEvent>,
     hovered_node: Option<usize>,
@@ -472,6 +473,7 @@ impl RuntimeState {
             layout: initial_layout,
             absolute_boxes,
             layout_generation: 0,
+            paint_generation: 0,
             pending: VecDeque::new(),
             events: VecDeque::new(),
             hovered_node: None,
@@ -486,6 +488,8 @@ impl RuntimeState {
     pub fn layout_result(&self) -> &LayoutResult { &self.layout }
     pub fn dirty_flag(&self) -> DirtyFlag { self.dirty }
     pub fn layout_generation(&self) -> u64 { self.layout_generation }
+    /// Monotonic generation for any committed change that can affect paint.
+    pub fn paint_generation(&self) -> u64 { self.paint_generation }
 
     /// Build a paint stream from the committed effective scene.
     ///
@@ -949,6 +953,9 @@ impl RuntimeState {
             }
         }
         self.dirty.merge(next_dirty);
+        if next_dirty != DirtyFlag::Clean {
+            self.paint_generation = self.paint_generation.saturating_add(1);
+        }
         commit.dirty = next_dirty;
         commit.changed_signals = changed_signals.into_iter().collect();
         commit.changed_nodes = changed_nodes.into_iter().collect();
@@ -1625,6 +1632,54 @@ mod tests {
         let payload = String::from_utf8_lossy(&stream.data);
         assert!(payload.contains("after"));
         assert!(!payload.contains("before"));
+    }
+
+    #[test]
+    fn paint_stream_uses_committed_signal_values_and_advances_generation() {
+        let opacity = signal(SignalKind::F32, 0.25);
+        let mut root = SceneNode::new(NodeKind::Layer);
+        root.set_property(Property::literal(
+            PropertyKey::Width, PropertyValue::F32(100.0),
+        ));
+        root.set_property(Property::literal(
+            PropertyKey::Height, PropertyValue::F32(60.0),
+        ));
+        root.props.push(Property {
+            key: PropertyKey::Opacity,
+            value: PropertyValue::F32(0.25),
+            binding: BindingMode::Signal(0),
+        });
+        let document = ResolvedDocument {
+            root,
+            theme: Vec::new(),
+            signals: vec![opacity],
+        };
+        let mut state = runtime(
+            document,
+            &[("opacity", 0)],
+            Constraints::default(),
+        );
+
+        let initial_generation = state.paint_generation();
+        let initial_stream = state.emit_paint_stream().expect("initial paint");
+        let initial_layer = initial_stream.ops.iter()
+            .find(|op| op.opcode == crate::paint_emitter::PaintOpCode::PushLayer as u16)
+            .expect("root layer operation");
+        assert!((initial_layer.values[1] - 0.25).abs() < 0.001);
+
+        state.queue_set_signal("opacity", RuntimeValue::F32(0.75))
+            .expect("queue signal");
+        let commit = state.commit_microtask_batch(|_, _| None)
+            .expect("commit compositor-only signal");
+        assert_eq!(commit.dirty, DirtyFlag::CompositorOnly);
+        assert_eq!(state.layout_generation(), commit.layout_generation);
+        assert_eq!(state.paint_generation(), initial_generation + 1);
+
+        let updated_stream = state.emit_paint_stream().expect("updated paint");
+        let updated_layer = updated_stream.ops.iter()
+            .find(|op| op.opcode == crate::paint_emitter::PaintOpCode::PushLayer as u16)
+            .expect("updated root layer operation");
+        assert!((updated_layer.values[1] - 0.75).abs() < 0.001);
     }
 
     #[test]
