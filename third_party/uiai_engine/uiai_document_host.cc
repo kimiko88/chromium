@@ -43,12 +43,38 @@ DocumentMode UiAiDocumentHost::DecideNavigation(
     bool enable_uiai_engine,
     int32_t force_deopt_count,
     uint64_t now_ms) {
+  if (!policy_cache_loaded_)
+    LoadSitePolicyCache(now_ms);
+
   const uiai::NavigationDecision decision = uiai::decide_navigation(
       *engine_host_, rust::Str(document_token), rust::Str(mime),
       rust::Str(origin), rust::Str(pathname), enable_uiai_engine,
       force_deopt_count, now_ms);
   mode_ = ToDocumentMode(decision.mode);
   return mode_;
+}
+
+DocumentMode UiAiDocumentHost::DecideNavigationWithSnapshot(
+    const std::string& document_token,
+    const std::string& mime,
+    const std::string& origin,
+    const std::string& pathname,
+    const std::string& partition_key,
+    bool enable_uiai_engine,
+    int32_t force_deopt_count,
+    uint64_t now_ms,
+    bool* snapshot_mapped) {
+  if (snapshot_mapped)
+    *snapshot_mapped = false;
+  const DocumentMode selected = DecideNavigation(
+      document_token, mime, origin, pathname, enable_uiai_engine,
+      force_deopt_count, now_ms);
+  if (selected == DocumentMode::kSgbinFastPath && !partition_key.empty()) {
+    const bool mapped = MapPostHydrationSnapshot(partition_key, pathname);
+    if (snapshot_mapped)
+      *snapshot_mapped = mapped;
+  }
+  return selected;
 }
 
 bool UiAiDocumentHost::ObserveSharedFlags(
@@ -69,6 +95,9 @@ bool UiAiDocumentHost::ObserveSharedFlags(
         std::string(result.preserved_state_json.data(),
                     result.preserved_state_json.size()));
   }
+  // Persist the speculative failure before control returns to the renderer,
+  // so the next navigation can bypass conversion for the same site prefix.
+  SaveSitePolicyCache();
   return true;
 }
 
@@ -95,8 +124,11 @@ FrameWork UiAiDocumentHost::ClassifyFrameWork(uint8_t dirty_flag) const {
 }
 
 bool UiAiDocumentHost::LoadSitePolicyCache(uint64_t now_ms) {
+  if (policy_cache_loaded_)
+    return true;
   if (policy_cache_path_.empty() ||
       !base::PathExists(policy_cache_path_)) {
+    policy_cache_loaded_ = true;
     return true;
   }
   std::string bytes;
@@ -108,6 +140,7 @@ bool UiAiDocumentHost::LoadSitePolicyCache(uint64_t now_ms) {
         rust::Slice<const uint8_t>(
             reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()),
         now_ms);
+    policy_cache_loaded_ = true;
     return true;
   } catch (const rust::Error&) {
     return false;
@@ -198,7 +231,8 @@ bool UiAiDocumentHost::MapPostHydrationSnapshot(
   const auto bytes = base::span<const uint8_t>(
       static_cast<const uint8_t*>(mapping->data()), mapping->length());
   if (bytes[0] != 'S' || bytes[1] != 'G' ||
-      bytes[2] != 'B' || bytes[3] != '1') {
+      bytes[2] != 'B' || bytes[3] != '1' ||
+      !ValidateSgbin(bytes)) {
     return false;
   }
   mapped_snapshot_ = std::move(mapping);
@@ -286,6 +320,19 @@ bool UiAiDocumentHost::PrepareFrame(
   }
 }
 
+bool UiAiDocumentHost::PrepareFrameFromMappedSnapshot(
+    const std::string& document_token,
+    float viewport_width,
+    float viewport_height,
+    std::vector<uint8_t>* op_bytes,
+    std::vector<uint8_t>* data_bytes) {
+  const base::span<const uint8_t> snapshot = mapped_snapshot();
+  if (snapshot.empty())
+    return false;
+  return PrepareFrame(document_token, snapshot, viewport_width,
+                      viewport_height, op_bytes, data_bytes);
+}
+
 bool UiAiDocumentHost::UpdateCompositorOnly(
     const std::string& document_token,
     base::span<const uiai::SignalOverride> signal_overrides,
@@ -318,7 +365,7 @@ bool UiAiDocumentHost::ApplyCompositorOnly(
 std::vector<uint8_t> UiAiDocumentHost::RenderToSkPdf(
     base::span<const uint8_t> effective_sgbin,
     float page_width_pt,
-    float page_height_pt) const {
+    float page_height_pt) {
   std::vector<uint8_t> ops;
   std::vector<uint8_t> data;
   if (!BuildPaintBuffers(effective_sgbin, page_width_pt, page_height_pt,
