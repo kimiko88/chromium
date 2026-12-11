@@ -120,7 +120,7 @@ TEST(UiAiCompositorLayerTest, FailedFrameKeepsLastCommittedImage) {
   ASSERT_TRUE(layer.UpdateFrame(operations, {}, 16.0f, 16.0f, 1.0f, 1));
 
   const std::array<uint8_t, 3> malformed = {1, 2, 3};
-  EXPECT_FALSE(layer.UpdateFrame(malformed, {}, 16.0f, 16.0f, 1.0f));
+  EXPECT_FALSE(layer.UpdateFrame(malformed, {}, 16.0f, 16.0f, 1.0f, 2));
   EXPECT_TRUE(layer.has_frame());
 
   auto display_list = layer.PaintContentsToDisplayList();
