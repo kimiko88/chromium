@@ -54,6 +54,7 @@ mod ffi {
         fn runtime_get_text(runtime: &UiAiRuntime, node_idx: u32) -> String;
         fn runtime_get_value(runtime: &UiAiRuntime, node_idx: u32) -> String;
         fn runtime_get_attribute(runtime: &UiAiRuntime, node_idx: u32, name: &str) -> String;
+        fn runtime_get_property(runtime: &UiAiRuntime, node_idx: u32, property: &str) -> String;
         fn runtime_query_attribute(runtime: &UiAiRuntime, name: &str, value: &str) -> String;
         fn runtime_has_class(runtime: &UiAiRuntime, node_idx: u32, class_name: &str) -> bool;
 
@@ -232,6 +233,18 @@ fn runtime_query_attribute(runtime: &UiAiRuntime, name: &str, value: &str) -> St
 }
 fn runtime_has_class(runtime: &UiAiRuntime, node_idx: u32, class_name: &str) -> bool {
     runtime.state.has_class(node_idx as usize, class_name)
+}
+fn runtime_get_property(runtime: &UiAiRuntime, node_idx: u32, property: &str) -> String {
+    let Some(key) = property_key(property) else { return "null".to_owned(); };
+    let Some(value) = runtime.state.get_property_value(node_idx as usize, key) else {
+        return "null".to_owned();
+    };
+    match value {
+        ui_ai_lang::js_bridge::RuntimeValue::Bool(value) => value.to_string(),
+        ui_ai_lang::js_bridge::RuntimeValue::F32(value) => value.to_string(),
+        ui_ai_lang::js_bridge::RuntimeValue::String(value) =>
+            format!("\"{}\"", escape_json(&value)),
+    }
 }
 
 fn runtime_queue_text(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<(), String> {
