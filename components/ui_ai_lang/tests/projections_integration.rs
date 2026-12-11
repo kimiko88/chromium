@@ -7,9 +7,9 @@
 use ui_ai_lang::html_css_converter::{
     convert_html_css, BlinkPageSnapshot, IntrinsicSize, LegacyNode, StylesheetIndex,
 };
-use ui_ai_lang::hybrid_scene::{compute_layout_hybrid, HybridScene};
+use ui_ai_lang::hybrid_scene::HybridScene;
 use ui_ai_lang::js_bridge::RuntimeState;
-use ui_ai_lang::layout::Constraints;
+use ui_ai_lang::layout::{compute_layout, Constraints};
 use ui_ai_lang::projections::{apply_autofill_values, ProjectionSnapshot};
 use ui_ai_lang::sgbin::SceneGraphView;
 use ui_ai_lang::sgbin_writer::write_sgbin;
@@ -121,14 +121,14 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     let page = convert_html_css(&login_article_snapshot()).expect("Blink snapshot conversion");
     let canonical_sgbin = write_sgbin(&page.resolved).expect("canonical SGBIN write");
     let view = SceneGraphView::parse_zero_copy(&canonical_sgbin).expect("validated SGBIN view");
+    let layout = compute_layout(&view, constraints).expect("two-pass canonical layout");
     let scene = HybridScene::new(view);
-    let layout = compute_layout_hybrid(&scene, constraints).expect("two-pass hybrid layout");
 
     let mut runtime =
         RuntimeState::from_converted(page.clone(), constraints).expect("JS runtime");
     let projection = ProjectionSnapshot::from_scene_with_runtime(
         &scene,
-        runtime.layout_result(),
+        &layout,
         Some(&runtime),
     )
     .expect("native projection snapshot");
@@ -157,8 +157,12 @@ fn at15_native_projection_pipeline_autofill_ax_text_and_cdp() {
     assert_eq!(input_events.len(), 2);
     assert!(input_events.iter().all(|event| event.event_type == "input"));
 
-    // Autofill becomes part of DynamicPatchTable at the regular runtime commit.
-    runtime.commit_microtask_batch(|_, _| None).expect("commit autofill batch");
+    // apply_autofill_values commits the value-only transaction; it must not
+    // request layout or require a Blink text shaper callback.
+    assert_eq!(
+        runtime.dirty_flag(),
+        ui_ai_lang::js_bridge::DirtyFlag::CompositorOnly
+    );
     for (node_idx, value) in &autofill {
         assert_eq!(runtime.get_value(*node_idx as usize).as_deref(), Some(value.as_str()));
     }
