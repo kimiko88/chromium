@@ -604,7 +604,7 @@ impl ProjectionSnapshot {
 
     fn signal_bool(&self, index: u32) -> Option<bool> {
         let signal = self.signals.get(index as usize)?;
-        (signal.kind == 1).then_some(signal.current_value != 0.0)
+        (signal.kind == SignalKind::Bool).then_some(signal.current_value != 0.0)
     }
 
     /// Serialize every form as a JSON array for the C++ Autofill adapter.
@@ -1094,6 +1094,11 @@ pub fn apply_autofill_values(
 ) -> Result<(), ProjectionError> {
     runtime
         .apply_autofill_batch(patches)
+        .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))?;
+    // Autofill changes values, not geometry. Committing with an unavailable
+    // text measurer is therefore safe and leaves LayoutResult untouched.
+    runtime
+        .commit_microtask_batch(|_, _| None)
         .map(|_| ())
         .map_err(|error| ProjectionError::InvalidDocument(format!("{error:?}")))
 }
