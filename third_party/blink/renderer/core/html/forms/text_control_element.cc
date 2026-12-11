@@ -24,6 +24,8 @@
 
 #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
 
+#include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
+
 #include "base/no_destructor.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_selection_mode.h"
@@ -439,6 +441,13 @@ void TextControlElement::DispatchFormControlChangeEvent() {
     // We need to clear after checking the condition, because clearing
     // changes Value().
     ClearValueBeforeFirstUserEdit();
+    if (LocalDOMWindow* window = GetDocument().domWindow()) {
+      if (UiAiDocumentRuntime* runtime =
+              UiAiDocumentRuntime::FromIfExists(*window);
+          runtime && runtime->IsActive()) {
+        runtime->DispatchChangeForLegacyId(GetIdAttribute(), Value());
+      }
+    }
     DispatchChangeEvent();
   } else {
     ClearValueBeforeFirstUserEdit();
