@@ -336,11 +336,26 @@
     return new Proxy(target, {
       get(_target, property) {
         if (typeof property !== "string") return undefined;
-        if (typeof HOST.getProperty === "function") {
-          const key = property === "backgroundColor" ? "bg" : property;
-          return HOST.getProperty(nodeIdx, key);
+        if (typeof HOST.getProperty !== "function") return undefined;
+        if (property === "transform") {
+          const tx = HOST.getProperty(nodeIdx, "translate_x");
+          const ty = HOST.getProperty(nodeIdx, "translate_y");
+          const rotate = HOST.getProperty(nodeIdx, "rotate");
+          const scale = HOST.getProperty(nodeIdx, "scale");
+          const parts = [];
+          if (tx != null || ty != null) parts.push("translate(" + Number(tx || 0) + "px, " + Number(ty || 0) + "px)");
+          if (rotate != null && Number(rotate) !== 0) parts.push("rotate(" + Number(rotate) + "deg)");
+          if (scale != null && Number(scale) !== 1) parts.push("scale(" + Number(scale) + ")");
+          return parts.length ? parts.join(" ") : "none";
         }
-        return undefined;
+        const keys = {
+          background: "bg",
+          backgroundColor: "bg",
+          zIndex: "z",
+          borderRadius: "radius",
+          filter: "shadow",
+        };
+        return HOST.getProperty(nodeIdx, keys[property] || property);
       },
       set(_target, property, value) {
         if (typeof property !== "string") return false;
