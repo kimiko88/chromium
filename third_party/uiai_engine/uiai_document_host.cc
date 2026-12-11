@@ -26,6 +26,18 @@ DocumentMode ToDocumentMode(uint32_t mode) {
   }
 }
 
+std::string NormalizePathname(const std::string& pathname) {
+  const size_t suffix = pathname.find_first_of("?#");
+  std::string normalized = pathname.substr(0, suffix);
+  if (normalized.empty())
+    normalized = "/";
+  if (normalized.front() != '/')
+    normalized.insert(normalized.begin(), '/');
+  while (normalized.size() > 1 && normalized.back() == '/')
+    normalized.pop_back();
+  return normalized;
+}
+
 }  // namespace
 
 UiAiDocumentHost::UiAiDocumentHost(base::FilePath policy_cache_path,
@@ -189,7 +201,8 @@ bool UiAiDocumentHost::ValidateSgbin(
 base::FilePath UiAiDocumentHost::SnapshotPath(
     const std::string& partition_key,
     const std::string& pathname) const {
-  const std::string identity = partition_key + "\n" + pathname;
+  const std::string identity =
+      partition_key + "\n" + NormalizePathname(pathname);
   return snapshot_directory_.AppendASCII(
       base::SHA256HashString(identity) + ".sgb");
 }
@@ -212,7 +225,8 @@ bool UiAiDocumentHost::StorePostHydrationSnapshot(
   if (snapshot.empty() || !base::CreateDirectory(snapshot_directory_))
     return false;
 
-  const base::FilePath path = SnapshotPath(partition_key, pathname);
+  const std::string normalized_path = NormalizePathname(pathname);
+  const base::FilePath path = SnapshotPath(partition_key, normalized_path);
   if (base::WriteFile(path, snapshot.data(),
                       static_cast<int>(snapshot.size())) !=
       static_cast<int>(snapshot.size())) {
@@ -220,7 +234,7 @@ bool UiAiDocumentHost::StorePostHydrationSnapshot(
   }
 
   uiai::cache_hydrated_snapshot(
-      *engine_host_, rust::Str(partition_key), rust::Str(pathname),
+      *engine_host_, rust::Str(partition_key), rust::Str(normalized_path),
       rust::Slice<const uint8_t>(snapshot.data(), snapshot.size()),
       created_at_ms, scene_fingerprint);
   return true;
