@@ -560,6 +560,21 @@ impl RuntimeState {
     where
         F: FnMut(usize, &str) -> Option<(f32, f32)>,
     {
+        // Preflight every text mutation before applying any mutation. A missing
+        // Blink shaping result leaves the entire microtask batch queued.
+        let mut measured_text = VecDeque::new();
+        for mutation in &self.pending {
+            if let Mutation::SetText { node_idx, value } = mutation {
+                let metrics = measure_text(*node_idx, value)
+                    .ok_or(RuntimeError::MissingTextMetrics(*node_idx))?;
+                if !metrics.0.is_finite() || !metrics.1.is_finite() ||
+                    metrics.0 < 0.0 || metrics.1 < 0.0 {
+                    return Err(RuntimeError::InvalidPropertyValue(PropertyKey::IntrinsicWidth));
+                }
+                measured_text.push_back((*node_idx, metrics));
+            }
+        }
+
         let mut commit = FrameCommit::default();
         let mut changed_signals = BTreeSet::new();
         let mut changed_nodes = BTreeSet::new();
@@ -576,11 +591,11 @@ impl RuntimeState {
                 }
                 Mutation::SetText { node_idx, value } => {
                     self.ensure_node(node_idx)?;
-                    let metrics = measure_text(node_idx, &value)
+                    let _ = &value;
+                    let metrics = measured_text.pop_front()
+                        .filter(|(measured_node, _)| *measured_node == node_idx)
+                        .map(|(_, size)| size)
                         .ok_or(RuntimeError::MissingTextMetrics(node_idx))?;
-                    if !metrics.0.is_finite() || !metrics.1.is_finite() || metrics.0 < 0.0 || metrics.1 < 0.0 {
-                        return Err(RuntimeError::InvalidPropertyValue(PropertyKey::IntrinsicWidth));
-                    }
                     let patch = self.dynamic_patches.for_node_mut(node_idx);
                     patch.text = Some(value);
                     patch.properties.insert(PropertyKey::IntrinsicWidth, PropertyValue::F32(metrics.0));
@@ -678,7 +693,21 @@ impl RuntimeState {
     /// Recompute exactly once after a batch whose dirty flag requires layout.
     pub fn recompute_layout(&mut self) -> Result<(), RuntimeError> {
         let view = SceneGraphView::parse_zero_copy(&self.base_sgbin)?;
-        let property_overrides = self.dynamic_patches.layout_overrides();
+        let mut property_overrides = self.dynamic_patches.layout_overrides();
+        // textContent replaces the effective child subtree without changing
+        // the immutable base arena: descendants become hidden overlay nodes.
+        for (parent_idx, patch) in self.dynamic_patches.iter() {
+            if patch.text.is_none() { continue; }
+            for child_idx in 0..self.nodes.len() {
+                if is_descendant_of(&self.nodes, child_idx, parent_idx) {
+                    property_overrides.push((
+                        child_idx,
+                        PropertyKey::Display,
+                        PropertyValue::String("none".into()),
+                    ));
+                }
+            }
+        }
         let signal_overrides: Vec<(u32, f32)> = self.signals.iter().enumerate()
             .filter_map(|(index, slot)| {
                 let base_value = self.resolved.signals.get(index)?.current_value;
@@ -858,6 +887,15 @@ fn count_nodes(document: &ResolvedDocument) -> usize {
         stack.extend(node.children.iter());
     }
     count
+}
+
+fn is_descendant_of(nodes: &[NodeRuntimeInfo], node_idx: usize, ancestor_idx: usize) -> bool {
+    let mut parent = nodes.get(node_idx).and_then(|node| node.parent);
+    while let Some(index) = parent {
+        if index == ancestor_idx { return true; }
+        parent = nodes.get(index).and_then(|node| node.parent);
+    }
+    false
 }
 
 fn resolved_node_at(document: &ResolvedDocument, node_idx: usize) -> Option<&crate::SceneNode> {
