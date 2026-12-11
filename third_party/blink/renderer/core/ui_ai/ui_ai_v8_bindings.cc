@@ -241,6 +241,24 @@ bool UiAiV8Bindings::CommitBeforeFrame() {
 
   ScriptState::Scope scope(script_state_);
   commit_scheduled_ = false;
+
+  const std::array<uint32_t, 3> shared_flags = ReadSharedFlags();
+  if (shared_flags[2] == 1) {
+    // Dirty flag value 3 is reserved by the Blink adapter for speculative
+    // deoptimization. No UI-AI layout or paint is performed for this frame.
+    deopt_requested_ = true;
+    if (frame_invalidation_) {
+      const String detail = String::FromUtf8(
+          shared_flags[1] == 1 ? "Element.attachShadow" :
+          shared_flags[1] == 2 ? "Document.write/open" :
+          shared_flags[1] == 3 ? "Element.innerHTML" :
+          "unsupported DOM mutation");
+      frame_invalidation_.Run(/*dirty_flag=*/3, /*layout_generation=*/0,
+                              detail);
+    }
+    return true;
+  }
+
   ui_ai::RuntimeFrameResult result;
   try {
     result = ui_ai::runtime_commit_batch(*runtime_);
@@ -313,7 +331,7 @@ void UiAiV8Bindings::DispatchSubmit(uint32_t node_idx) {
 }
 
 bool UiAiV8Bindings::RequiresBlinkFallback() const {
-  return ui_ai::runtime_requires_blink_fallback(*runtime_);
+  return deopt_requested_ || ui_ai::runtime_requires_blink_fallback(*runtime_);
 }
 
 std::array<uint32_t, 3> UiAiV8Bindings::ReadSharedFlags() const {
