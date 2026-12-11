@@ -128,6 +128,60 @@ impl DynamicPatchTable {
     }
 }
 
+/// A compositor transform used only by input hit-testing. It is intentionally
+/// independent of LayoutResult: transform mutations never trigger layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AffineTransform {
+    a: f32, b: f32, c: f32, d: f32, e: f32, f: f32,
+}
+
+impl AffineTransform {
+    const IDENTITY: Self = Self {
+        a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0,
+    };
+
+    // Compose through rhs first, then self.
+    fn multiply(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.c * rhs.b,
+            b: self.b * rhs.a + self.d * rhs.b,
+            c: self.a * rhs.c + self.c * rhs.d,
+            d: self.b * rhs.c + self.d * rhs.d,
+            e: self.a * rhs.e + self.c * rhs.f + self.e,
+            f: self.b * rhs.e + self.d * rhs.f + self.f,
+        }
+    }
+
+    fn around_box(bounds: LayoutBox, tx: f32, ty: f32, rotate: f32, scale: f32) -> Self {
+        let radians = rotate.to_radians();
+        let (sin, cos) = radians.sin_cos();
+        // Positive CSS rotation is clockwise in screen coordinates (Y down).
+        let a = cos * scale;
+        let b = sin * scale;
+        let c = -sin * scale;
+        let d = cos * scale;
+        let cx = bounds.x + bounds.width * 0.5;
+        let cy = bounds.y + bounds.height * 0.5;
+        Self {
+            a, b, c, d,
+            e: cx + tx - a * cx - c * cy,
+            f: cy + ty - b * cx - d * cy,
+        }
+    }
+
+    fn inverse_point(self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let determinant = self.a * self.d - self.b * self.c;
+        if !determinant.is_finite() || determinant.abs() <= f32::EPSILON {
+            return None;
+        }
+        let px = x - self.e;
+        let py = y - self.f;
+        let local_x = (self.d * px - self.c * py) / determinant;
+        let local_y = (-self.b * px + self.a * py) / determinant;
+        (local_x.is_finite() && local_y.is_finite()).then_some((local_x, local_y))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PointerEventKind {
     Click,
@@ -257,7 +311,9 @@ pub struct RuntimeState {
     signal_names: BTreeMap<String, u32>,
     signal_dirty: Vec<DirtyFlag>,
     signal_nodes: Vec<Vec<usize>>,
+    signal_transform: Vec<bool>,
     dynamic_patches: DynamicPatchTable,
+    hit_test_transforms: Vec<AffineTransform>,
     legacy_id_map: LegacyIdMap,
     class_state_map: ClassStateMap,
     legacy_attribute_map: BTreeMap<(String, String), Vec<usize>>,
@@ -387,10 +443,15 @@ impl RuntimeState {
             }
         }
         let (signal_dirty, signal_nodes) = build_signal_dependencies(&resolved);
+        let signal_transform = build_transform_signal_dependencies(&resolved);
         let initial_layout = compute_layout_with_overrides(
             &view, &[], &[], constraints,
         )?;
         let absolute_boxes = absolute_layout_boxes(&initial_layout, &nodes);
+        let dynamic_patches = DynamicPatchTable::default();
+        let hit_test_transforms = build_hit_test_transforms(
+            &resolved, &nodes, &absolute_boxes, &dynamic_patches, &signal_slots,
+        );
 
         Ok(Self {
             resolved,
@@ -399,7 +460,9 @@ impl RuntimeState {
             signal_names,
             signal_dirty,
             signal_nodes,
-            dynamic_patches: DynamicPatchTable::default(),
+            signal_transform,
+            dynamic_patches,
+            hit_test_transforms,
             legacy_id_map,
             class_state_map,
             legacy_attribute_map,
@@ -643,6 +706,7 @@ impl RuntimeState {
         let mut changed_signals = BTreeSet::new();
         let mut changed_nodes = BTreeSet::new();
         let mut next_dirty = DirtyFlag::Clean;
+        let mut transform_changed = false;
 
         let apply_result = (|| -> Result<(), RuntimeError> {
             while let Some(mutation) = self.pending.pop_front() {
@@ -652,6 +716,9 @@ impl RuntimeState {
                         .ok_or(RuntimeError::InvalidSignalIndex(index))?;
                     slot.set(value, index)?;
                     changed_signals.insert(index);
+                    if self.signal_transform.get(index as usize).copied().unwrap_or(false) {
+                        transform_changed = true;
+                    }
                     next_dirty.merge(self.signal_dirty[index as usize]);
                 }
                 Mutation::SetText { node_idx, value } => {
@@ -678,6 +745,9 @@ impl RuntimeState {
                     self.ensure_node(node_idx)?;
                     self.dynamic_patches.for_node_mut(node_idx).properties.insert(key, value);
                     changed_nodes.insert(node_idx);
+                    if is_transform_property(key) {
+                        transform_changed = true;
+                    }
                     next_dirty.merge(classify_property(key));
                 }
                 Mutation::ToggleClass { node_idx, id, class_name, force } => {
@@ -729,6 +799,9 @@ impl RuntimeState {
                         let enabled = force.unwrap_or(!current);
                         slot.signal.current_value = if enabled { 1.0 } else { 0.0 };
                         changed_signals.insert(binding.signal_index);
+                        if self.signal_transform.get(binding.signal_index as usize).copied().unwrap_or(false) {
+                            transform_changed = true;
+                        }
                         next_dirty.merge(self.signal_dirty[binding.signal_index as usize]);
                     }
                 }
@@ -751,6 +824,9 @@ impl RuntimeState {
                 self.dynamic_patches = patches_before;
                 return Err(error);
             }
+        } else if transform_changed {
+            // Refresh only input transforms; LayoutResult/generation are unchanged.
+            self.rebuild_hit_test_transforms();
         }
         for index in &changed_signals {
             if let Some(slot) = self.signals.get(*index as usize) {
@@ -810,6 +886,7 @@ impl RuntimeState {
             &view, &property_overrides, &signal_overrides, self.constraints,
         )?;
         self.absolute_boxes = absolute_layout_boxes(&self.layout, &self.nodes);
+        self.rebuild_hit_test_transforms();
         self.layout_generation = self.layout_generation.saturating_add(1);
         Ok(())
     }
@@ -951,8 +1028,13 @@ impl RuntimeState {
             if !is_visible_node(&self.nodes, &self.dynamic_patches, index) {
                 continue;
             }
+            let Some((local_x, local_y)) = self.hit_test_transforms.get(index)
+                .and_then(|transform| transform.inverse_point(x, y)) else {
+                continue;
+            };
             if rect.width <= 0.0 || rect.height <= 0.0 ||
-                x < rect.x || y < rect.y || x > rect.x + rect.width || y > rect.y + rect.height {
+                local_x < rect.x || local_y < rect.y ||
+                local_x > rect.x + rect.width || local_y > rect.y + rect.height {
                 continue;
             }
             let z_index = self.dynamic_patches.get(index)
@@ -968,6 +1050,13 @@ impl RuntimeState {
             if replace { best = Some(candidate); }
         }
         best.map(|(index, _, _)| index)
+    }
+
+    fn rebuild_hit_test_transforms(&mut self) {
+        self.hit_test_transforms = build_hit_test_transforms(
+            &self.resolved, &self.nodes, &self.absolute_boxes,
+            &self.dynamic_patches, &self.signals,
+        );
     }
 
     fn ensure_node(&self, node_idx: usize) -> Result<(), RuntimeError> {
@@ -1148,6 +1237,95 @@ fn classify_property(key: PropertyKey) -> DirtyFlag {
         PropertyKey::Clip => DirtyFlag::CompositorOnly,
         _ => DirtyFlag::LayoutRequired,
     }
+}
+
+fn is_transform_property(key: PropertyKey) -> bool {
+    matches!(key, PropertyKey::TranslateX | PropertyKey::TranslateY |
+        PropertyKey::Rotate | PropertyKey::Scale)
+}
+
+fn build_transform_signal_dependencies(document: &ResolvedDocument) -> Vec<bool> {
+    let mut dependencies = vec![false; document.signals.len()];
+    for node in resolved_nodes(document) {
+        for property in &node.props {
+            if is_transform_property(property.key) {
+                if let BindingMode::Signal(index) = property.binding {
+                    if let Some(dependency) = dependencies.get_mut(index as usize) {
+                        *dependency = true;
+                    }
+                }
+            }
+        }
+    }
+    dependencies
+}
+
+fn transform_property_number(
+    document: &ResolvedDocument,
+    node: &crate::SceneNode,
+    node_idx: usize,
+    key: PropertyKey,
+    patches: &DynamicPatchTable,
+    signals: &[SignalSlot],
+    default: f32,
+) -> f32 {
+    if let Some(value) = patches.get(node_idx).and_then(|patch| patch.properties.get(&key)) {
+        return numeric_property_value(value, document).unwrap_or(default);
+    }
+
+    let Some(property) = node.props.iter().rev().find(|property| property.key == key) else {
+        return default;
+    };
+    match property.binding {
+        BindingMode::Signal(index) => signals.get(index as usize)
+            .map(|slot| slot.signal.current_value)
+            .filter(|value| value.is_finite())
+            .unwrap_or(default),
+        BindingMode::Literal | BindingMode::Token =>
+            numeric_property_value(&property.value, document).unwrap_or(default),
+    }
+}
+
+fn numeric_property_value(value: &PropertyValue, document: &ResolvedDocument) -> Option<f32> {
+    match value {
+        PropertyValue::F32(value) if value.is_finite() => Some(*value),
+        PropertyValue::TokenRef(index) => match &document.theme.get(*index as usize)?.value {
+            PropertyValue::F32(value) if value.is_finite() => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn build_hit_test_transforms(
+    document: &ResolvedDocument,
+    nodes: &[NodeRuntimeInfo],
+    boxes: &[LayoutBox],
+    patches: &DynamicPatchTable,
+    signals: &[SignalSlot],
+) -> Vec<AffineTransform> {
+    let source_nodes = resolved_nodes(document);
+    let mut result = vec![AffineTransform::IDENTITY; nodes.len()];
+    for index in 0..nodes.len().min(source_nodes.len()).min(boxes.len()) {
+        let source = source_nodes[index];
+        let bounds = boxes[index];
+        let local = AffineTransform::around_box(
+            bounds,
+            transform_property_number(document, source, index, PropertyKey::TranslateX,
+                patches, signals, 0.0),
+            transform_property_number(document, source, index, PropertyKey::TranslateY,
+                patches, signals, 0.0),
+            transform_property_number(document, source, index, PropertyKey::Rotate,
+                patches, signals, 0.0),
+            transform_property_number(document, source, index, PropertyKey::Scale,
+                patches, signals, 1.0),
+        );
+        let parent = nodes[index].parent
+            .and_then(|parent| result.get(parent).copied())
+            .unwrap_or(AffineTransform::IDENTITY);
+        result[index] = parent.multiply(local);
+    }
+    result
 }
 
 fn validate_signal_value(signal: &Signal, value: &RuntimeValue, index: u32) -> Result<(), RuntimeError> {
