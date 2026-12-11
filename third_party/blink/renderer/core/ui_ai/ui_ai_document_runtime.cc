@@ -93,6 +93,16 @@ bool UiAiDocumentRuntime::RequiresBlinkFallback() const {
   return !bindings_ || bindings_->RequiresBlinkFallback();
 }
 
+std::array<uint32_t, 3> UiAiDocumentRuntime::ReadSharedFlags() const {
+  return bindings_ ? bindings_->ReadSharedFlags()
+                   : std::array<uint32_t, 3>{};
+}
+
+void UiAiDocumentRuntime::ClearDeoptFlag() {
+  if (bindings_)
+    bindings_->ClearDeoptFlag();
+}
+
 void UiAiDocumentRuntime::DispatchPointerEvent(float x,
                                               float y,
                                               const char* kind) {
