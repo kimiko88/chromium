@@ -241,6 +241,8 @@ bool UiAiDocumentHost::SnapshotHydratedSceneIfReady(
 bool UiAiDocumentHost::MapPostHydrationSnapshot(
     const std::string& partition_key,
     const std::string& pathname) {
+  // Never leave the previous document's App Shell mapped after a failed lookup.
+  mapped_snapshot_.reset();
   auto mapping = std::make_unique<base::MemoryMappedFile>();
   if (!mapping->Initialize(SnapshotPath(partition_key, pathname)))
     return false;
