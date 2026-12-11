@@ -1089,6 +1089,17 @@ fn convert_node(
         append_property(&mut node, PropertyKey::Role, PropertyValue::String(role.into()), BindingMode::Literal);
     }
     add_element_attributes(&mut node, legacy, ctx);
+    // Preserve only lightweight selector attributes required by the legacy JS
+    // shim. They are metadata on the immutable scene node, not a mutable DOM.
+    for (name, value) in &legacy.attributes {
+        if name.starts_with("data-") || name == "name" {
+            node.props.push(Property {
+                key: PropertyKey::LegacyAttribute,
+                value: PropertyValue::String(format!("{name}={value}")),
+                binding: BindingMode::Literal,
+            });
+        }
+    }
     if let Some(intrinsic) = &legacy.intrinsic_size {
         if !intrinsic.width.is_finite() || !intrinsic.height.is_finite() {
             ctx.issue(&selector, IssueSeverity::ForceDeopt, "Blink intrinsic measurement is not finite");
