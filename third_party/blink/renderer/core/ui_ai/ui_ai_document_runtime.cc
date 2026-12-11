@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/ui_ai/ui_ai_document_runtime.h"
 
+#include <limits>
 #include <utility>
 
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -120,14 +121,7 @@ std::optional<uint32_t> UiAiDocumentRuntime::ResolveNodeId(
     const String& id) const {
   if (!IsActive())
     return std::nullopt;
-  const std::string utf8 = id.Utf8();
-  const int64_t index =
-      ui_ai::runtime_resolve_id(*bindings_->runtime_, rust::Str(utf8));
-  if (index < 0 ||
-      index > std::numeric_limits<uint32_t>::max()) {
-    return std::nullopt;
-  }
-  return static_cast<uint32_t>(index);
+  return bindings_->ResolveNodeId(id);
 }
 
 void UiAiDocumentRuntime::Dispose() {
