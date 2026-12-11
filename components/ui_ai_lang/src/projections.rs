@@ -109,6 +109,7 @@ pub enum ProjectionError {
     InvalidUtf8Boundary,
     InvalidAutofillTarget(u32),
     InvalidTranslationTarget(u32),
+    DuplicateTranslationTarget(u32),
     Paint(String),
     InvalidDocument(String),
 }
@@ -1558,9 +1559,13 @@ impl FlatTextIndex {
         patches: &[(u32, String)],
     ) -> Result<(), ProjectionError> {
         let known = self.leaves.iter().map(|leaf| leaf.node_idx).collect::<BTreeSet<_>>();
+        let mut seen = BTreeSet::new();
         for (node_idx, translated) in patches {
             if !known.contains(node_idx) {
                 return Err(ProjectionError::InvalidTranslationTarget(*node_idx));
+            }
+            if !seen.insert(*node_idx) {
+                return Err(ProjectionError::DuplicateTranslationTarget(*node_idx));
             }
             if translated.contains('\0') {
                 return Err(ProjectionError::InvalidGeometry);
@@ -1607,9 +1612,13 @@ impl FlatTextIndex {
         patches: &[(u32, String)],
     ) -> Result<(), ProjectionError> {
         let known = self.leaves.iter().map(|leaf| leaf.node_idx).collect::<BTreeSet<_>>();
+        let mut seen = BTreeSet::new();
         for (node_idx, translated) in patches {
             if !known.contains(node_idx) {
                 return Err(ProjectionError::InvalidTranslationTarget(*node_idx));
+            }
+            if !seen.insert(*node_idx) {
+                return Err(ProjectionError::DuplicateTranslationTarget(*node_idx));
             }
             if translated.contains('\0') {
                 return Err(ProjectionError::InvalidGeometry);
