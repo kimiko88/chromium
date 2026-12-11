@@ -285,6 +285,7 @@ fn from_view<'view, 'data>(view: &'view SceneGraphView<'data>) -> Result<Vec<Lay
     for node in view.nodes() {
         let mut props = Vec::new();
         for prop in view.properties_for(node) {
+            if !is_layout_property(prop.key) { continue; }
             let Some(value) = layout_value_from_view(view, &prop.value)? else { continue; };
             validate_layout_value(prop.key, &value)?;
             props.push(LayoutProperty { key: prop.key, value });
@@ -369,7 +370,7 @@ pub(crate) fn compute_layout_with_overrides<'data>(
             let Some(value) = layout_value_from_view_with_signals(view, &prop.value, signal_overrides)? else { continue; };
             props.push(LayoutProperty { key: prop.key, value });
         }
-        for (target, key, value) in property_overrides.iter().filter(|(target, key, _)| *target == index && is_layout_property(**key)) {
+        for (target, key, value) in property_overrides.iter().filter(|(target, key, _)| *target == index && is_layout_property(*key)) {
             let Some(value) = layout_value_from_owned(view, value)? else { continue; };
             props.retain(|property| property.key != *key);
             props.push(LayoutProperty { key: *key, value });
