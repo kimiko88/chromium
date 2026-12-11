@@ -376,6 +376,33 @@ TEST(UiaiPaintControllerTest, RejectsUnbalancedAndMismatchedPushPopRecords) {
       {}, surface->getCanvas()));
 }
 
+TEST(UiaiPaintControllerTest, StrictCompositorReplayRejectsUnresolvedImages) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  const std::vector<uint8_t> data = {'i', 'm', 'g'};
+  AppendOp(&operations, 7, {0, 0, 16, 16}, EmptyValues(),
+           0xffffffff, /*resource_id=*/0, /*data_offset=*/0,
+           /*data_len=*/data.size());
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  EXPECT_FALSE(controller.Replay(
+      operations, data, surface->getCanvas(),
+      UiaiPaintController::ImageResolver(),
+      /*require_complete_output=*/true));
+}
+
+TEST(UiaiPaintControllerTest, StrictCompositorReplayRejectsBackdropBlur) {
+  UiaiPaintController controller;
+  std::vector<uint8_t> operations;
+  AppendOp(&operations, 14, {0, 0, 16, 16}, EmptyValues(), 0);
+  auto surface = SkSurface::MakeRasterN32Premul(16, 16);
+  ASSERT_TRUE(surface);
+  EXPECT_FALSE(controller.Replay(
+      operations, {}, surface->getCanvas(),
+      UiaiPaintController::ImageResolver(),
+      /*require_complete_output=*/true));
+}
+
 TEST(UiaiPaintControllerTest, RejectsPaintOpPayloadOutsideDataArena) {
   UiaiPaintController controller;
   std::vector<uint8_t> operations;
