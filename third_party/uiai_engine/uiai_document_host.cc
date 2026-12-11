@@ -5,6 +5,7 @@
 #include "third_party/uiai_engine/uiai_document_host.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <utility>
 
