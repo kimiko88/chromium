@@ -2,10 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// This crate is the sole CXX boundary for the UI-AI Blink integration.
-// The core converter itself is a separate safe Rust crate with forbid(unsafe_code).
+// The sole unsafe-enabled crate for the UI-AI CXX boundary. The runtime and
+// converter libraries imported below remain #![forbid(unsafe_code)].
 
 #![allow(unsafe_code)]
+
+use std::collections::BTreeMap;
 
 chromium::import! {
     "//components/ui_ai_lang:ui_ai_lang";
@@ -20,9 +22,367 @@ mod ffi {
         diagnostics: String,
     }
 
-    extern "Rust" {
-        fn convert_snapshot(snapshot: &[u8]) -> ConversionResult;
+    struct RuntimeFrameResult {
+        dirty_flag: u8,
+        layout_generation: u64,
+        events_json: String,
     }
+
+    extern "Rust" {
+        type UiAiRuntime;
+
+        fn convert_snapshot(snapshot: &[u8]) -> ConversionResult;
+
+        fn create_native_runtime(
+            source: &str,
+            viewport_width: f32,
+            viewport_height: f32,
+        ) -> Result<Box<UiAiRuntime>>;
+        fn create_legacy_runtime(
+            snapshot: &[u8],
+            viewport_width: f32,
+            viewport_height: f32,
+        ) -> Result<Box<UiAiRuntime>>;
+
+        fn runtime_requires_blink_fallback(runtime: &UiAiRuntime) -> bool;
+        fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> Option<String>;
+        fn runtime_signal_set(runtime: &mut UiAiRuntime, name: &str, value: &str) -> Result<()>;
+        fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> Option<String>;
+        fn runtime_get_box_for_node(runtime: &UiAiRuntime, node_idx: u32) -> Option<String>;
+        fn runtime_resolve_id(runtime: &UiAiRuntime, id: &str) -> i64;
+        fn runtime_get_node_info(runtime: &UiAiRuntime, node_idx: u32) -> Option<String>;
+        fn runtime_get_text(runtime: &UiAiRuntime, node_idx: u32) -> Option<String>;
+        fn runtime_get_value(runtime: &UiAiRuntime, node_idx: u32) -> Option<String>;
+        fn runtime_get_attribute(runtime: &UiAiRuntime, node_idx: u32, name: &str) -> Option<String>;
+        fn runtime_query_attribute(runtime: &UiAiRuntime, name: &str, value: &str) -> String;
+        fn runtime_has_class(runtime: &UiAiRuntime, node_idx: u32, class_name: &str) -> bool;
+
+        fn runtime_queue_text(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<()>;
+        fn runtime_queue_value(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<()>;
+        fn runtime_queue_property(
+            runtime: &mut UiAiRuntime,
+            node_idx: u32,
+            property: &str,
+            value: &str,
+        ) -> Result<()>;
+        fn runtime_toggle_class(
+            runtime: &mut UiAiRuntime,
+            node_idx: u32,
+            class_name: &str,
+            force: i8,
+        ) -> Result<()>;
+        fn runtime_set_text_metrics(
+            runtime: &mut UiAiRuntime,
+            node_idx: u32,
+            width: f32,
+            height: f32,
+        ) -> Result<()>;
+
+        fn runtime_dispatch_pointer(
+            runtime: &mut UiAiRuntime,
+            x: f32,
+            y: f32,
+            kind: &str,
+        ) -> String;
+        fn runtime_dispatch_input(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<()>;
+        fn runtime_dispatch_change(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<()>;
+        fn runtime_dispatch_submit(runtime: &mut UiAiRuntime, node_idx: u32) -> Result<()>;
+        fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<RuntimeFrameResult>;
+        fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String;
+    }
+}
+
+pub struct UiAiRuntime {
+    state: ui_ai_lang::js_bridge::RuntimeState,
+    text_metrics: BTreeMap<usize, (f32, f32)>,
+    requires_blink_fallback: bool,
+}
+
+fn constraints(width: f32, height: f32) -> Result<ui_ai_lang::layout::Constraints, String> {
+    ui_ai_lang::layout::Constraints::new(0.0, width, 0.0, height)
+        .map_err(|error| format!("invalid UI-AI viewport constraints: {error:?}"))
+}
+
+fn error_string(error: impl std::fmt::Debug) -> String {
+    format!("{error:?}")
+}
+
+fn create_native_runtime(
+    source: &str,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> Result<Box<UiAiRuntime>, String> {
+    let parsed = ui_ai_lang::parser::parse(source)
+        .map_err(|error| format!("UI-AI parse error: {error:?}"))?;
+    ui_ai_lang::parser::check(parsed.clone())
+        .map_err(|error| format!("UI-AI type error: {error:?}"))?;
+    let state = ui_ai_lang::js_bridge::RuntimeState::from_native(
+        parsed,
+        constraints(viewport_width, viewport_height)?,
+    ).map_err(error_string)?;
+    Ok(Box::new(UiAiRuntime {
+        state,
+        text_metrics: BTreeMap::new(),
+        requires_blink_fallback: false,
+    }))
+}
+
+fn create_legacy_runtime(
+    snapshot: &[u8],
+    viewport_width: f32,
+    viewport_height: f32,
+) -> Result<Box<UiAiRuntime>, String> {
+    let converted = ui_ai_lang::blink_wire::convert_blink_snapshot_wire(snapshot)
+        .map_err(|error| format!("Blink snapshot parse error: {error:?}"))?;
+    let requires_blink_fallback = converted.status != 0;
+    let state = ui_ai_lang::js_bridge::RuntimeState::from_converted(
+        converted.converted,
+        constraints(viewport_width, viewport_height)?,
+    ).map_err(error_string)?;
+    Ok(Box::new(UiAiRuntime {
+        state,
+        text_metrics: BTreeMap::new(),
+        requires_blink_fallback,
+    }))
+}
+
+fn runtime_requires_blink_fallback(runtime: &UiAiRuntime) -> bool {
+    runtime.requires_blink_fallback
+}
+
+fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> Option<String> {
+    runtime.state.get_signal(name).map(|value| match value {
+        ui_ai_lang::js_bridge::RuntimeValue::Bool(value) => value.to_string(),
+        ui_ai_lang::js_bridge::RuntimeValue::F32(value) => value.to_string(),
+        ui_ai_lang::js_bridge::RuntimeValue::String(value) => value,
+    })
+}
+
+fn runtime_signal_set(runtime: &mut UiAiRuntime, name: &str, value: &str) -> Result<(), String> {
+    let current = runtime.state.get_signal(name)
+        .ok_or_else(|| format!("unknown UI-AI signal: {name}"))?;
+    let value = match current {
+        ui_ai_lang::js_bridge::RuntimeValue::Bool(_) => match value {
+            "true" | "1" => ui_ai_lang::js_bridge::RuntimeValue::Bool(true),
+            "false" | "0" => ui_ai_lang::js_bridge::RuntimeValue::Bool(false),
+            _ => return Err(format!("signal {name} requires a boolean")),
+        },
+        ui_ai_lang::js_bridge::RuntimeValue::F32(_) => {
+            let number = value.parse::<f32>().map_err(|_| format!("signal {name} requires f32"))?;
+            if !number.is_finite() { return Err(format!("signal {name} must be finite")); }
+            ui_ai_lang::js_bridge::RuntimeValue::F32(number)
+        }
+        ui_ai_lang::js_bridge::RuntimeValue::String(_) =>
+            ui_ai_lang::js_bridge::RuntimeValue::String(value.to_owned()),
+    };
+    runtime.state.queue_set_signal(name, value).map_err(error_string)
+}
+
+fn box_json(value: ui_ai_lang::layout::LayoutBox) -> String {
+    format!(
+        "{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+        value.x, value.y, value.width, value.height,
+    )
+}
+
+fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> Option<String> {
+    runtime.state.get_box(id).map(box_json)
+}
+fn runtime_get_box_for_node(runtime: &UiAiRuntime, node_idx: u32) -> Option<String> {
+    runtime.state.get_box_for_node(node_idx as usize).map(box_json)
+}
+fn runtime_resolve_id(runtime: &UiAiRuntime, id: &str) -> i64 {
+    runtime.state.resolve_id(id).map(|value| value as i64).unwrap_or(-1)
+}
+
+fn runtime_get_node_info(runtime: &UiAiRuntime, node_idx: u32) -> Option<String> {
+    let info = runtime.state.get_node_info(node_idx as usize)?;
+    Some(format!(
+        "{{\"nodeIdx\":{},\"id\":{},\"name\":{},\"tagName\":\"{}\"}}",
+        info.node_idx,
+        json_option(info.id.as_deref()),
+        json_option(info.name.as_deref()),
+        escape_json(&info.tag_name),
+    ))
+}
+fn runtime_get_text(runtime: &UiAiRuntime, node_idx: u32) -> Option<String> {
+    runtime.state.get_text(node_idx as usize).map(str::to_owned)
+}
+fn runtime_get_value(runtime: &UiAiRuntime, node_idx: u32) -> Option<String> {
+    runtime.state.get_value(node_idx as usize)
+}
+fn runtime_get_attribute(runtime: &UiAiRuntime, node_idx: u32, name: &str) -> Option<String> {
+    runtime.state.get_attribute(node_idx as usize, name)
+}
+fn runtime_query_attribute(runtime: &UiAiRuntime, name: &str, value: &str) -> String {
+    let nodes = if value.is_empty() {
+        runtime.state.find_legacy_attribute_values(name)
+    } else {
+        runtime.state.find_legacy_attribute(name, value).to_vec()
+    };
+    format!("[{}]", nodes.iter().map(usize::to_string).collect::<Vec<_>>().join(","))
+}
+fn runtime_has_class(runtime: &UiAiRuntime, node_idx: u32, class_name: &str) -> bool {
+    runtime.state.has_class(node_idx as usize, class_name)
+}
+
+fn runtime_queue_text(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<(), String> {
+    runtime.state.queue_set_text(node_idx as usize, value).map_err(error_string)
+}
+fn runtime_queue_value(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<(), String> {
+    runtime.state.queue_set_value(node_idx as usize, value).map_err(error_string)
+}
+
+fn property_key(name: &str) -> Option<ui_ai_lang::PropertyKey> {
+    (1..=67).filter_map(ui_ai_lang::PropertyKey::from_raw)
+        .find(|key| key.source_name() == name)
+        .or_else(|| match name {
+            "background" => Some(ui_ai_lang::PropertyKey::Background),
+            "backgroundColor" => Some(ui_ai_lang::PropertyKey::Background),
+            "color" => Some(ui_ai_lang::PropertyKey::Color),
+            "translateX" => Some(ui_ai_lang::PropertyKey::TranslateX),
+            "translateY" => Some(ui_ai_lang::PropertyKey::TranslateY),
+            "zIndex" => Some(ui_ai_lang::PropertyKey::Z),
+            "borderRadius" => Some(ui_ai_lang::PropertyKey::Radius),
+            _ => None,
+        })
+}
+
+fn parse_color(value: &str) -> Option<u32> {
+    let value = value.trim();
+    let hex = value.strip_prefix('#')?;
+    match hex.len() {
+        3 => {
+            let r = u32::from_str_radix(&hex[0..1], 16).ok()? * 17;
+            let g = u32::from_str_radix(&hex[1..2], 16).ok()? * 17;
+            let b = u32::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            Some((r << 24) | (g << 16) | (b << 8) | 0xff)
+        }
+        6 => Some((u32::from_str_radix(hex, 16).ok()? << 8) | 0xff),
+        8 => u32::from_str_radix(hex, 16).ok(),
+        _ => None,
+    }
+}
+
+fn parse_runtime_property(key: ui_ai_lang::PropertyKey, value: &str) -> Result<ui_ai_lang::PropertyValue, String> {
+    use ui_ai_lang::{PropertyKey as K, PropertyValue as V};
+    if matches!(key, K::Background | K::Color) {
+        return parse_color(value).map(V::Rgba)
+            .ok_or_else(|| format!("invalid color property value: {value}"));
+    }
+    if matches!(key, K::Display | K::Direction | K::Pack | K::Align | K::Anchor |
+        K::Fit | K::Blend | K::TextAs | K::Role | K::InputKind | K::Action |
+        K::OnClick | K::OnHover) {
+        return Ok(V::String(value.to_owned()));
+    }
+    let numeric = value.trim().strip_suffix("px").or_else(|| value.trim().strip_suffix("dp"))
+        .or_else(|| value.trim().strip_suffix("dip")).or_else(|| value.trim().strip_suffix("pt"))
+        .unwrap_or(value.trim());
+    if let Ok(number) = numeric.parse::<f32>() {
+        if number.is_finite() { return Ok(V::F32(number)); }
+    }
+    if matches!(key, K::Offset | K::View | K::Pad) {
+        let trimmed = value.trim().trim_start_matches('[').trim_end_matches(']');
+        let pair: Vec<f32> = trimmed.split(',').filter_map(|part| {
+            let value = part.trim().trim_end_matches("px").parse::<f32>().ok()?;
+            value.is_finite().then_some(value)
+        }).collect();
+        if pair.len() == 2 { return Ok(V::DimPair(pair[0], pair[1])); }
+    }
+    Ok(V::String(value.to_owned()))
+}
+
+fn runtime_queue_property(
+    runtime: &mut UiAiRuntime,
+    node_idx: u32,
+    property: &str,
+    value: &str,
+) -> Result<(), String> {
+    let key = property_key(property).ok_or_else(|| format!("unsupported UI-AI property: {property}"))?;
+    let value = parse_runtime_property(key, value)?;
+    runtime.state.queue_set_property(node_idx as usize, key, value).map_err(error_string)
+}
+
+fn runtime_toggle_class(
+    runtime: &mut UiAiRuntime,
+    node_idx: u32,
+    class_name: &str,
+    force: i8,
+) -> Result<(), String> {
+    let force = match force { -1 => None, 0 => Some(false), 1 => Some(true), _ => return Err("invalid class toggle force".to_owned()) };
+    runtime.state.queue_toggle_class_for_node(node_idx as usize, class_name, force)
+        .map_err(error_string)
+}
+
+fn runtime_set_text_metrics(
+    runtime: &mut UiAiRuntime,
+    node_idx: u32,
+    width: f32,
+    height: f32,
+) -> Result<(), String> {
+    if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 {
+        return Err("text metrics must be finite and non-negative".to_owned());
+    }
+    runtime.text_metrics.insert(node_idx as usize, (width, height));
+    Ok(())
+}
+
+fn runtime_dispatch_pointer(runtime: &mut UiAiRuntime, x: f32, y: f32, kind: &str) -> String {
+    let kind = match kind {
+        "click" => ui_ai_lang::js_bridge::PointerEventKind::Click,
+        "pointermove" => ui_ai_lang::js_bridge::PointerEventKind::Move,
+        "pointerenter" => ui_ai_lang::js_bridge::PointerEventKind::Enter,
+        "pointerleave" => ui_ai_lang::js_bridge::PointerEventKind::Leave,
+        _ => return "null".to_owned(),
+    };
+    runtime.state.dispatch_pointer_event(x, y, kind)
+        .map(|index| index.to_string()).unwrap_or_else(|| "null".to_owned())
+}
+fn runtime_dispatch_input(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<(), String> {
+    runtime.state.dispatch_input_event(node_idx as usize, value).map_err(error_string)
+}
+fn runtime_dispatch_change(runtime: &mut UiAiRuntime, node_idx: u32, value: &str) -> Result<(), String> {
+    runtime.state.dispatch_change_event(node_idx as usize, value).map_err(error_string)
+}
+fn runtime_dispatch_submit(runtime: &mut UiAiRuntime, node_idx: u32) -> Result<(), String> {
+    runtime.state.dispatch_submit(node_idx as usize).map_err(error_string)
+}
+
+fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<ffi::RuntimeFrameResult, String> {
+    let metrics = runtime.text_metrics.clone();
+    let commit = runtime.state.commit_microtask_batch(|node_idx, text| {
+        metrics.get(&node_idx).copied().or_else(|| {
+            (!text.is_empty()).then_some((text.chars().count() as f32 * 8.0, 18.0))
+        })
+    }).map_err(error_string)?;
+    Ok(ffi::RuntimeFrameResult {
+        dirty_flag: commit.dirty as u8,
+        layout_generation: commit.layout_generation,
+        events_json: runtime.state.drain_events_json(),
+    })
+}
+
+fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String {
+    runtime.state.drain_events_json()
+}
+
+fn json_option(value: Option<&str>) -> String {
+    value.map(|value| format!("\"{}\"", escape_json(value))).unwrap_or_else(|| "null".to_owned())
+}
+fn escape_json(value: &str) -> String {
+    let mut result = String::new();
+    for ch in value.chars() {
+        match ch {
+            '"' => result.push_str("\\\""),
+            '\\' => result.push_str("\\\\"),
+            '\n' => result.push_str("\\n"),
+            '\r' => result.push_str("\\r"),
+            '\t' => result.push_str("\\t"),
+            c if c < '\u{20}' => result.push_str(&format!("\\u{:04x}", c as u32)),
+            c => result.push(c),
+        }
+    }
+    result
 }
 
 fn convert_snapshot(snapshot: &[u8]) -> ffi::ConversionResult {
