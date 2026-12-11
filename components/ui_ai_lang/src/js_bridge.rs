@@ -317,20 +317,34 @@ impl RuntimeState {
             return Err(RuntimeError::InvalidConstraints);
         }
         let view = SceneGraphView::parse_zero_copy(&base_sgbin)?;
-        if view.nodes().len() != count_nodes(&resolved) {
+        if view.nodes().len() != count_nodes(&resolved) ||
+            view.signals().len() != resolved.signals.len() {
             return Err(RuntimeError::InvalidSgbin(
-                "SGBIN node count does not match the resolved scene".into(),
+                "SGBIN node/signal counts do not match the resolved scene".into(),
             ));
         }
 
         for (id, index) in &legacy_id_map {
-            if *index as usize >= view.nodes().len() {
+            let node = resolved_node_at(&resolved, *index as usize);
+            if node.and_then(|node| node.id.as_deref()) != Some(id.as_str()) {
                 return Err(RuntimeError::InvalidLegacyId(id.clone()));
             }
         }
         for index in signal_names.values() {
             if *index as usize >= resolved.signals.len() {
                 return Err(RuntimeError::InvalidSignalIndex(*index));
+            }
+        }
+        for binding in &class_state_map.bindings {
+            let signal = resolved.signals.get(binding.signal_index as usize)
+                .ok_or(RuntimeError::InvalidSignalIndex(binding.signal_index))?;
+            if signal.kind != SignalKind::Bool {
+                return Err(RuntimeError::InvalidSignalValue(binding.signal_index));
+            }
+            if let Some(id) = &binding.legacy_node_id {
+                if !legacy_id_map.contains_key(id) {
+                    return Err(RuntimeError::InvalidLegacyId(id.clone()));
+                }
             }
         }
         for binding in &class_state_map.bindings {
