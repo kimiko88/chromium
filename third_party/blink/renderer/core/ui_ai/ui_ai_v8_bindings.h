@@ -77,6 +77,8 @@ class CORE_EXPORT UiAiV8Bindings final {
 
   bool RequiresBlinkFallback() const;
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
+  std::optional<uint32_t> ResolveNodeByAttribute(const String& name,
+                                                 const String& value) const;
 
  private:
   UiAiV8Bindings(ScriptState*,
