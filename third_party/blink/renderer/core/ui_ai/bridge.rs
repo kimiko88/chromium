@@ -35,6 +35,7 @@ mod ffi {
         record_size: u32,
         content_width: f32,
         content_height: f32,
+        generation: u64,
     }
 
     extern "Rust" {
@@ -104,6 +105,7 @@ mod ffi {
         fn runtime_dispatch_submit(runtime: &mut UiAiRuntime, node_idx: u32) -> Result<()>;
         fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<RuntimeFrameResult>;
         fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<RuntimePaintFrame>;
+        fn runtime_paint_generation(runtime: &UiAiRuntime) -> u64;
         fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String;
     }
 }
@@ -526,7 +528,12 @@ fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<ffi::RuntimePaintFrame, S
         record_size: 100,
         content_width: root.width,
         content_height: root.height,
+        generation: runtime.state.paint_generation(),
     })
+}
+
+fn runtime_paint_generation(runtime: &UiAiRuntime) -> u64 {
+    runtime.state.paint_generation()
 }
 
 fn runtime_drain_events(runtime: &mut UiAiRuntime) -> String {
