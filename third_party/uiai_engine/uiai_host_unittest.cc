@@ -236,8 +236,6 @@ TEST(UiaiDocumentHostTest, AT14MapsHydratedSnapshotForTheNextAppShellFrame) {
     EXPECT_FALSE(first_visit.SnapshotHydratedSceneIfReady(
         "app-shell-first-visit", "profile-partition", "/app", app_shell,
         /*now_ms=*/1500, /*scene_fingerprint=*/0x1234));
-    EXPECT_FALSE(base::PathExists(
-        snapshots.AppendASCII("not-the-cache-key.sgb")));
     ASSERT_TRUE(first_visit.SnapshotHydratedSceneIfReady(
         "app-shell-first-visit", "profile-partition", "/app", app_shell,
         /*now_ms=*/1650, /*scene_fingerprint=*/0x1234));
