@@ -32,6 +32,7 @@ class UiAiCompositorLayer final : public cc::ContentLayerClient {
                    float content_width_css_px,
                    float content_height_css_px,
                    float device_scale_factor,
+                   uint64_t paint_generation,
                    const UiaiPaintController::ImageResolver& image_resolver =
                        UiaiPaintController::ImageResolver());
 
@@ -39,6 +40,8 @@ class UiAiCompositorLayer final : public cc::ContentLayerClient {
 
   scoped_refptr<cc::PictureLayer> layer() const { return layer_; }
   bool has_frame() const { return has_frame_; }
+  uint64_t paint_generation() const { return paint_generation_; }
+  float device_scale_factor() const { return device_scale_factor_; }
 
   scoped_refptr<cc::DisplayItemList> PaintContentsToDisplayList() override;
   bool FillsBoundsCompletely() const override { return false; }
@@ -49,6 +52,8 @@ class UiAiCompositorLayer final : public cc::ContentLayerClient {
   scoped_refptr<cc::PictureLayer> layer_;
   gfx::Size layer_bounds_;
   gfx::Size image_pixel_size_;
+  uint64_t paint_generation_ = 0;
+  float device_scale_factor_ = 0.0f;
   bool has_frame_ = false;
 };
 
