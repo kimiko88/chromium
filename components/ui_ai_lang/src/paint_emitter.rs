@@ -389,6 +389,11 @@ fn validate_paint_support(
                 "input controls require native control painting",
             ));
         }
+        NodeKind::Button | NodeKind::Link | NodeKind::Interact => {
+            return Err(PaintError::UnsupportedPaintFeature(
+                "interactive nodes require compositor hit-test and event dispatch",
+            ));
+        }
         NodeKind::Image => {
             return Err(PaintError::UnsupportedPaintFeature(
                 "image resources require a Blink image resolver",
@@ -410,6 +415,13 @@ fn validate_paint_support(
     if has_property(view, index, PropertyKey::Disabled) {
         return Err(PaintError::UnsupportedPaintFeature(
             "disabled control appearance is not represented in PaintOp v1",
+        ));
+    }
+    if has_property(view, index, PropertyKey::Action) ||
+        has_property(view, index, PropertyKey::OnClick) ||
+        has_property(view, index, PropertyKey::OnHover) {
+        return Err(PaintError::UnsupportedPaintFeature(
+            "event handlers require compositor hit-test and event dispatch",
         ));
     }
     if has_property(view, index, PropertyKey::Blend) &&
@@ -866,6 +878,25 @@ mod tests {
         assert_eq!(text_op.values[0], 20.0);
         assert_eq!(text_op.values[1], 700.0);
         assert_eq!(text_op.values[2], 2.0);
+    }
+
+    #[test]
+    fn rejects_interactive_nodes_until_hit_testing_is_connected() {
+        let mut button = SceneNode::new(NodeKind::Button).with_payload("Save");
+        button.set_property(Property::literal(
+            PropertyKey::Width, PropertyValue::F32(80.0),
+        ));
+        button.set_property(Property::literal(
+            PropertyKey::Height, PropertyValue::F32(32.0),
+        ));
+        let bytes = write_sgbin(&ResolvedDocument::new(button)).expect("write");
+        let view = SceneGraphView::parse_zero_copy(&bytes).expect("parse");
+        let layout = compute_layout(&view, Constraints::default()).expect("layout");
+        let mut stream = PaintStream::default();
+        assert!(matches!(
+            emit_paint_ops(&view, &layout, &mut stream),
+            Err(PaintError::UnsupportedPaintFeature(_))
+        ));
     }
 
     #[test]
