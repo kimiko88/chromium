@@ -359,6 +359,11 @@ impl ProjectionSnapshot {
         &self.flat_text
     }
 
+    /// Returns the absolute page-space rectangle associated with a CDP node id.
+    pub fn absolute_bounds_for_node(&self, node_idx: u32) -> Option<ProjectionRect> {
+        self.nodes.get(node_idx as usize).map(|node| node.absolute_bounds)
+    }
+
     pub fn flat_text_index_mut(&mut self) -> &mut FlatTextIndex {
         &mut self.flat_text
     }
