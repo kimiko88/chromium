@@ -26,14 +26,16 @@ class LocalFrameView;
 class ScriptState;
 
 // Installs window.__uiaiHost into one V8 context and owns its opaque Rust
-// RuntimeState. The owner must call CommitBeforeFrame() from the frame's
-// pre-render hook and destroy this object before its ScriptState/context.
+// RuntimeState. Install() attaches the binding to the current LocalFrameView
+// and schedules each batch before the next layout/paint lifecycle.
 class CORE_EXPORT UiAiV8Bindings final {
  public:
   using TextMeasureCallback =
       base::RepeatingCallback<std::optional<gfx::SizeF>(uint32_t, const String&)>;
   using FrameInvalidationCallback =
-      base::RepeatingCallback<void(uint8_t dirty_flag, uint64_t layout_generation)>;
+      base::RepeatingCallback<void(uint8_t dirty_flag,
+                                   uint64_t layout_generation,
+                                   const String& scene_updates_json)>;
 
   static std::unique_ptr<UiAiV8Bindings> CreateNative(
       ScriptState*,
