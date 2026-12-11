@@ -64,7 +64,7 @@ Supported document lookups:
 - querySelector("[data-attribute]")
 - querySelector("[data-attribute=value]")
 
-The supported event listeners are click, input, change and submit. Pointer enter/leave/move can also be handled through the UI-AI event API. For converted legacy controls, Blink's native input/change ingress currently resolves the control by its converted id; an element without an id does not get the same native value event route yet.
+The supported event listeners are click, input, change and submit. Pointer enter/leave/move can also be handled through the UI-AI event API. For converted legacy controls, Blink's native input/change ingress resolves by converted id first, then by a unique `name` attribute. Duplicate `name` values (such as radio groups) are treated as ambiguous and remain on Blink's path unless the control has an id.
 
 Facade properties and operations:
 
@@ -92,7 +92,7 @@ Selectors that the shim cannot represent return null. They do not silently fall 
 
 For an active UI-AI document, Blink's EventHandler forwards real mouse/touch coordinates to UiAiDocumentRuntime. The legacy DOM hit-test/dispatch path is suppressed for that surface. RuntimeState hit-tests the committed LayoutResult, orders overlapping hits by z-index/depth, resolves the nearest ancestor action wrapper and appends the serialized event. Mouse leave and target transitions generate pointerleave/pointerenter. The event batch is sent to registered JavaScript callbacks after the next lifecycle commit.
 
-Blink's HTMLInputElement/TextControlElement hooks forward user-edited values by converted id into DispatchInputEvent/DispatchChangeEvent. HTMLFormElement intercepts a converted form with an id in PrepareForSubmission and queues DispatchSubmit instead of performing a second native navigation. The submit handler is delivered at the next lifecycle commit; the shim does not emulate a synchronous cancelable DOM SubmitEvent or native default-prevention/navigation semantics. Controls/forms without a mapped id stay on Blink's legacy path.
+Blink's HTMLInputElement/HTMLTextAreaElement/TextControlElement hooks forward user-edited values by converted id or unique `name` into DispatchInputEvent/DispatchChangeEvent. HTMLFormElement routes a converted form by id or unique `name` in PrepareForSubmission and queues DispatchSubmit instead of performing a second native navigation. The submit handler is delivered at the next lifecycle commit; the shim does not emulate a synchronous cancelable DOM SubmitEvent or native default-prevention/navigation semantics. Controls/forms without a mapped id or unique name stay on Blink's legacy path.
 
 ForceDeopt pages never install the UI-AI runtime, so their normal Blink input/event path remains active. Input/accessibility/selection behavior for a fully native UI-AI surface still requires the separate renderer/accessibility integration described by the broader browser architecture.
 
@@ -103,6 +103,6 @@ ForceDeopt pages never install the UI-AI runtime, so their normal Blink input/ev
 
 ## Tests and verification
 
-js_bridge.rs includes unit tests for pointer hit testing, action dispatch, compositor/layout dirty classification, single-layout microtask batching, transaction rollback, class-state geometry/compositor toggles, text metric failure/retry, pointerenter/leave transitions, input/submit JSON serialization and display:none hit-test behavior.
+js_bridge.rs includes unit tests for pointer hit testing, action dispatch, compositor/layout dirty classification, single-layout microtask batching, transaction rollback, class-state geometry/compositor toggles, text metric failure/retry, pointerenter/leave transitions, unique-name selector resolution, input/submit JSON serialization and display:none hit-test behavior.
 
 These tests and the CXX/Chromium integration have not been compiled or run in a configured Chromium output directory in this task. The GN targets, generated CXX header, Oilpan frame lifecycle and V8 binding signatures must be built and tested in the fork before treating this branch as production-ready.
