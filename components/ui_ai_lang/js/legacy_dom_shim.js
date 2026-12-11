@@ -454,6 +454,9 @@
 
   function createClassList(nodeIdx) {
     const pending = new Map();
+    // Optimistic values are valid only until the next Rust microtask commit.
+    // After commit, reads must reflect the authoritative ClassStateMap/signal.
+    pendingResetters.add(() => pending.clear());
     const has = (name) => pending.has(name) ? pending.get(name) : Boolean(hostHasClass(nodeIdx, name));
     const set = (name, enabled) => {
       pending.set(name, enabled);
@@ -548,7 +551,9 @@
             return (name, value) => {
               const attr = String(name);
               if (attr === "value") {
-                hostQueueValue(nodeIdx, String(value));
+                pendingValue = String(value);
+                hasPendingValue = true;
+                hostQueueValue(nodeIdx, pendingValue);
               } else if (attr === "style") {
                 unsupported("setAttribute('style')", "Use the style facade so each supported property can be mapped to a UI-AI runtime patch.");
               } else {
