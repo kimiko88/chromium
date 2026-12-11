@@ -15,11 +15,14 @@
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
+#include "components/autofill/core/common/form_data.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/core/ui_ai/bridge.rs.h"
 #include "ui/gfx/geometry/size_f.h"
+#include "ui/accessibility/ax_tree_update.h"
+#include "url/gurl.h"
 #include "v8/include/v8.h"
 
 namespace blink {
@@ -92,6 +95,8 @@ class CORE_EXPORT UiAiV8Bindings final {
   void DispatchChangeEvent(uint32_t node_idx, const String& value);
   void DispatchSubmit(uint32_t node_idx);
   bool ValidateAutofillTargets(base::span<const uint32_t> node_indices) const;
+  bool ApplyAutofillValues(base::span<const uint32_t> node_indices,
+                           base::span<const String> values);
 
   bool RequiresBlinkFallback() const;
   bool UpdateViewportConstraints(float width, float height);
@@ -113,6 +118,15 @@ class CORE_EXPORT UiAiV8Bindings final {
   std::optional<ui_ai::RuntimeCdpResult> HandleCdpCommand(
       const std::string& method,
       const std::string& params_json);
+  std::optional<UiAiOverlayPaint> BuildSelectionPaint(
+      float start_x,
+      float start_y,
+      float end_x,
+      float end_y,
+      uint32_t rgba_color) const;
+  std::optional<ui::AXTreeUpdate> BuildAXTreeUpdate() const;
+  std::optional<std::vector<autofill::FormData>> BuildAutofillForms(
+      const GURL& document_url) const;
   std::optional<uint32_t> ResolveNodeId(const String& id) const;
   std::array<uint32_t, 3> ReadSharedFlags() const;
   void ClearDeoptFlag();
