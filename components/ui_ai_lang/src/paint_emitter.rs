@@ -85,6 +85,7 @@ impl PaintOp {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PaintStream {
     pub ops: Vec<PaintOp>,
+    pub op_bytes: Vec<u8>,
     pub data: Vec<u8>,
 }
 
@@ -92,6 +93,7 @@ impl PaintStream {
     pub fn with_capacity(op_capacity: usize, data_capacity: usize) -> Self {
         Self {
             ops: Vec::with_capacity(op_capacity),
+            op_bytes: Vec::with_capacity(op_capacity.saturating_mul(100)),
             data: Vec::with_capacity(data_capacity),
         }
     }
@@ -99,13 +101,26 @@ impl PaintStream {
     /// Retains allocations for reuse on the next animation frame.
     pub fn clear(&mut self) {
         self.ops.clear();
+        self.op_bytes.clear();
         self.data.clear();
     }
 
     pub fn operation_bytes(&self) -> &[PaintOp] { &self.ops }
+    /// Little-endian, fixed-width 100-byte C++ wire records.
+    pub fn operation_wire_bytes(&self) -> &[u8] { &self.op_bytes }
     pub fn data_bytes(&self) -> &[u8] { &self.data }
 
-    fn push(&mut self, op: PaintOp) { self.ops.push(op); }
+    fn push(&mut self, op: PaintOp) {
+        self.op_bytes.extend_from_slice(&op.opcode.to_le_bytes());
+        self.op_bytes.extend_from_slice(&op.flags.to_le_bytes());
+        self.op_bytes.extend_from_slice(&op.resource_id.to_le_bytes());
+        for value in op.bounds { self.op_bytes.extend_from_slice(&value.to_bits().to_le_bytes()); }
+        for value in op.values { self.op_bytes.extend_from_slice(&value.to_bits().to_le_bytes()); }
+        self.op_bytes.extend_from_slice(&op.color.to_le_bytes());
+        self.op_bytes.extend_from_slice(&op.data_offset.to_le_bytes());
+        self.op_bytes.extend_from_slice(&op.data_len.to_le_bytes());
+        self.ops.push(op);
+    }
 
     fn append_data(&mut self, bytes: &[u8]) -> Result<(u32, u32), PaintError> {
         let offset = u32::try_from(self.data.len()).map_err(|_| PaintError::StreamTooLarge)?;
@@ -134,7 +149,7 @@ impl PaintStream {
         op.values[2] = end[0];
         op.values[3] = end[1];
         op.color = start_color;
-        op.values[4] = f32::from_bits(end_color);
+        op.resource_id = end_color;
         self.push(op);
         Ok(())
     }
@@ -242,7 +257,7 @@ fn color(view: &SceneGraphView<'_>, index: usize, key: PropertyKey) -> Option<u3
         _ => None,
     }
 }
-fn string<'a>(view: &'a SceneGraphView<'a>, index: usize, key: PropertyKey) -> Option<&'a str> {
+fn string<'data>(view: &SceneGraphView<'data>, index: usize, key: PropertyKey) -> Option<&'data str> {
     match property(view, index, key)? {
         PropertyValueView::StringRef(value) => Some(value),
         _ => None,
@@ -440,8 +455,13 @@ fn emit_scene(
                     depth += 1;
                 }
 
-                let transform = node.kind == NodeKind::Transform ||
-                    emit_transform(stream, view, index)?;
+                let mut transform = emit_transform(stream, view, index)?;
+                if node.kind == NodeKind::Transform && !transform {
+                    let mut op = PaintOp::new(PaintOpCode::PushTransform);
+                    op.values = identity_matrix();
+                    stream.push(op);
+                    transform = true;
+                }
                 if transform { depth += 1; }
 
                 let clip = node.kind == NodeKind::Clip;
@@ -550,11 +570,13 @@ mod tests {
         stream.draw_drop_shadow([0.0, 0.0, 20.0, 20.0], 0xff000000, [1.0, 2.0], 4.0, 0.0)
             .expect("shadow");
         let ops_ptr = stream.ops.as_ptr();
+        let wire_ptr = stream.op_bytes.as_ptr();
         let data_ptr = stream.data.as_ptr();
         stream.clear();
         stream.draw_linear_gradient([0.0, 0.0, 10.0, 10.0], [0.0, 0.0], [10.0, 10.0],
             0xff000000, 0xffffffff).expect("gradient");
         assert_eq!(stream.ops.as_ptr(), ops_ptr);
+        assert_eq!(stream.op_bytes.as_ptr(), wire_ptr);
         assert_eq!(stream.data.as_ptr(), data_ptr);
     }
 
@@ -565,6 +587,7 @@ mod tests {
         let layout = compute_layout(&view, Constraints::default()).expect("layout");
         let mut stream = PaintStream::default();
         emit_paint_ops(&view, &layout, &mut stream).expect("emit");
+        assert_eq!(stream.op_bytes.len(), stream.ops.len() * 100);
         for op in stream.ops.iter().filter(|op| op.data_len > 0) {
             let end = (op.data_offset as usize) + (op.data_len as usize);
             assert!(end <= stream.data.len());
