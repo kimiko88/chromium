@@ -62,6 +62,10 @@ mod ffi {
         ) -> Result<Box<UiAiRuntime>>;
 
         fn runtime_requires_blink_fallback(runtime: &UiAiRuntime) -> bool;
+        fn runtime_validate_autofill_targets(
+            runtime: &UiAiRuntime,
+            node_indices: &[u32],
+        ) -> bool;
         fn runtime_signal_get(runtime: &UiAiRuntime, name: &str) -> String;
         fn runtime_signal_set(runtime: &mut UiAiRuntime, name: &str, value: &str) -> Result<()>;
         fn runtime_get_box(runtime: &UiAiRuntime, id: &str) -> String;
@@ -531,6 +535,13 @@ fn serialize_scene_updates(
 
     format!("{{\"dirtyFlag\":{},\"layoutGeneration\":{},\"signals\":[{}],\"nodes\":[{}]}}",
         commit.dirty as u8, commit.layout_generation, signals, nodes)
+}
+
+fn runtime_validate_autofill_targets(
+    runtime: &UiAiRuntime,
+    node_indices: &[u32],
+) -> bool {
+    runtime.state.validate_autofill_targets(node_indices).is_ok()
 }
 
 fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<ffi::RuntimePaintFrame, String> {
