@@ -1576,7 +1576,7 @@ void HTMLInputElement::SetValueFromRenderer(const String& value) {
     if (UiAiDocumentRuntime* runtime =
             UiAiDocumentRuntime::FromIfExists(*window);
         runtime && runtime->IsActive()) {
-      runtime->DispatchInputForLegacyId(GetIdAttribute(), value);
+      runtime->DispatchInputForLegacyControl(GetIdAttribute(), GetName(), value);
     }
   }
 
