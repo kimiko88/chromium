@@ -790,6 +790,16 @@ impl RuntimeState {
                             index: signal, value: RuntimeValue::Bool(false),
                         });
                     }
+                    if kind == PointerEventKind::Move {
+                        self.events.push_back(BridgeEvent {
+                            event_type: "pointerleave".into(),
+                            node_idx: previous,
+                            id: self.nodes[previous].id.clone(),
+                            action: None,
+                            name: self.nodes[previous].name.clone(),
+                            value: Some(format!("{x},{y}")),
+                        });
+                    }
                 }
             }
             if let Some(current) = hit_target {
@@ -797,6 +807,16 @@ impl RuntimeState {
                     if let Some(signal) = self.nodes[current].condition_signals.get("hover").copied() {
                         self.pending.push_back(Mutation::SetSignal {
                             index: signal, value: RuntimeValue::Bool(true),
+                        });
+                    }
+                    if kind == PointerEventKind::Move {
+                        self.events.push_back(BridgeEvent {
+                            event_type: "pointerenter".into(),
+                            node_idx: current,
+                            id: self.nodes[current].id.clone(),
+                            action: None,
+                            name: self.nodes[current].name.clone(),
+                            value: Some(format!("{x},{y}")),
                         });
                     }
                 }
