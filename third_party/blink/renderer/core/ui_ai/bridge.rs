@@ -591,7 +591,8 @@ fn runtime_apply_autofill(
     // Queue the complete, prevalidated batch. The C++ frame scheduler commits
     // it once, so the resulting value patches and input events are delivered
     // together through the normal FrameInvalidationCallback.
-    runtime.state.apply_autofill_batch(&owned).map_err(error_string)
+    ui_ai_lang::projections::queue_autofill_values(&mut runtime.state, &owned)
+        .map_err(error_string)
 }
 
 fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<ffi::RuntimePaintFrame, String> {
