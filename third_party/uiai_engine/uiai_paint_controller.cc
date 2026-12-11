@@ -1,0 +1,311 @@
+// Copyright 2026
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/uiai_engine/uiai_paint_controller.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "modules/skparagraph/include/FontCollection.h"
+#include "modules/skparagraph/include/Paragraph.h"
+#include "modules/skparagraph/include/ParagraphBuilder.h"
+#include "modules/skparagraph/include/ParagraphStyle.h"
+#include "modules/skparagraph/include/TextStyle.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkDocument.h"
+#include "third_party/skia/include/core/SkFontMgr.h"
+#include "third_party/skia/include/core/SkImageFilters.h"
+#include "third_party/skia/include/core/SkMaskFilter.h"
+#include "third_party/skia/include/core/SkPaint.h"
+#include "third_party/skia/include/core/SkPath.h"
+#include "third_party/skia/include/core/SkRRect.h"
+#include "third_party/skia/include/core/SkStream.h"
+#include "third_party/skia/include/effects/SkGradientShader.h"
+#include "third_party/skia/include/utils/SkParsePath.h"
+#include "third_party/skia/modules/skparagraph/include/Paragraph.h"
+#include "third_party/skia/modules/skparagraph/include/ParagraphBuilder.h"
+
+namespace uiai {
+namespace {
+
+uint16_t ReadU16(const uint8_t* bytes) {
+  return static_cast<uint16_t>(bytes[0]) |
+         (static_cast<uint16_t>(bytes[1]) << 8);
+}
+
+uint32_t ReadU32(const uint8_t* bytes) {
+  return static_cast<uint32_t>(bytes[0]) |
+         (static_cast<uint32_t>(bytes[1]) << 8) |
+         (static_cast<uint32_t>(bytes[2]) << 16) |
+         (static_cast<uint32_t>(bytes[3]) << 24);
+}
+
+float ReadF32(const uint8_t* bytes) {
+  return std::bit_cast<float>(ReadU32(bytes));
+}
+
+struct DecodedOp {
+  uint16_t opcode = 0;
+  uint16_t flags = 0;
+  uint32_t resource_id = 0;
+  std::array<float, 4> bounds{};
+  std::array<float, 16> values{};
+  uint32_t color = 0;
+  uint32_t data_offset = 0;
+  uint32_t data_len = 0;
+};
+
+bool DecodeOp(base::span<const uint8_t> bytes, DecodedOp* out) {
+  if (bytes.size() != UiaiPaintController::kPaintOpRecordSize)
+    return false;
+  out->opcode = ReadU16(bytes.data());
+  out->flags = ReadU16(bytes.data() + 2);
+  out->resource_id = ReadU32(bytes.data() + 4);
+  size_t offset = 8;
+  for (float& value : out->bounds) {
+    value = ReadF32(bytes.data() + offset);
+    offset += 4;
+  }
+  for (float& value : out->values) {
+    value = ReadF32(bytes.data() + offset);
+    offset += 4;
+  }
+  out->color = ReadU32(bytes.data() + offset);
+  offset += 4;
+  out->data_offset = ReadU32(bytes.data() + offset);
+  offset += 4;
+  out->data_len = ReadU32(bytes.data() + offset);
+  for (float value : out->bounds) {
+    if (!std::isfinite(value))
+      return false;
+  }
+  for (float value : out->values) {
+    if (!std::isfinite(value))
+      return false;
+  }
+  return true;
+}
+
+SkRect ToRect(const DecodedOp& op) {
+  return SkRect::MakeXYWH(op.bounds[0], op.bounds[1],
+                          op.bounds[2], op.bounds[3]);
+}
+
+SkColor ToSkColor(uint32_t color) {
+  return SkColorSetARGB((color >> 24) & 0xff,
+                        (color >> 16) & 0xff,
+                        (color >> 8) & 0xff,
+                        color & 0xff);
+}
+
+std::string Payload(base::span<const uint8_t> data, const DecodedOp& op) {
+  const size_t start = op.data_offset;
+  const size_t length = op.data_len;
+  if (start > data.size() || length > data.size() - start)
+    return {};
+  return std::string(reinterpret_cast<const char*>(data.data() + start),
+                      length);
+}
+
+void ShapeAndDrawText(SkCanvas* canvas,
+                      const DecodedOp& op,
+                      const std::string& text) {
+  if (text.empty())
+    return;
+
+  auto font_collection = sk_make_sp<skia::textlayout::FontCollection>();
+  font_collection->setDefaultFontManager(SkFontMgr::RefDefault());
+
+  skia::textlayout::ParagraphStyle paragraph_style;
+  paragraph_style.setTextAlign(skia::textlayout::TextAlign::kStart);
+  skia::textlayout::ParagraphBuilder builder(paragraph_style,
+                                              font_collection);
+  skia::textlayout::TextStyle text_style;
+  text_style.setFontSize(op.values[0] > 0.0f ? op.values[0] : 16.0f);
+  text_style.setColor(ToSkColor(op.color));
+  builder.pushStyle(text_style);
+  builder.addText(text.data(), text.size());
+  builder.pop();
+
+  std::unique_ptr<skia::textlayout::Paragraph> paragraph = builder.Build();
+  if (!paragraph)
+    return;
+  paragraph->layout(std::max(0.0f, op.bounds[2]));
+  paragraph->paint(canvas, op.bounds[0], op.bounds[1]);
+}
+
+}  // namespace
+
+bool UiaiPaintController::Replay(
+    base::span<const uint8_t> op_bytes,
+    base::span<const uint8_t> data,
+    SkCanvas* canvas,
+    const ImageResolver& image_resolver) const {
+  if (!canvas || op_bytes.size() % kPaintOpRecordSize != 0)
+    return false;
+
+  int save_depth = 0;
+  const size_t operation_count = op_bytes.size() / kPaintOpRecordSize;
+  for (size_t index = 0; index < operation_count; ++index) {
+    const auto record = op_bytes.subspan(index * kPaintOpRecordSize,
+                                          kPaintOpRecordSize);
+    DecodedOp op;
+    if (!DecodeOp(record, &op))
+      return false;
+    const SkRect bounds = ToRect(op);
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setColor(ToSkColor(op.color));
+
+    switch (op.opcode) {
+      case 1:  // DrawRect
+        canvas->drawRect(bounds, paint);
+        break;
+      case 2: {  // DrawRoundedRect
+        const float radius = std::max(0.0f, op.values[0]);
+        canvas->drawRRect(SkRRect::MakeRectXY(bounds, radius, radius), paint);
+        break;
+      }
+      case 3: {  // DrawLinearGradient
+        const SkPoint points[] = {
+            {op.values[0], op.values[1]},
+            {op.values[2], op.values[3]},
+        };
+        const SkColor colors[] = {
+            ToSkColor(op.color), ToSkColor(op.resource_id),
+        };
+        paint.setShader(SkGradientShader::MakeLinear(
+            points, colors, nullptr, 2, SkTileMode::kClamp));
+        canvas->drawRect(bounds, paint);
+        break;
+      }
+      case 4: {  // DrawDropShadow
+        const float blur = std::max(0.0f, op.values[2]);
+        paint.setMaskFilter(SkMaskFilter::MakeBlur(
+            SkBlurStyle::kNormal, blur));
+        canvas->drawRect(bounds.makeOffset(op.values[0], op.values[1]), paint);
+        break;
+      }
+      case 5: {  // DrawPath (SVG path data supplied by the Rust arena)
+        const std::string path_data = Payload(data, op);
+        SkPath path;
+        if (!SkParsePath::FromSVGString(path_data.c_str(), &path))
+          return false;
+        canvas->save();
+        canvas->translate(op.bounds[0], op.bounds[1]);
+        canvas->scale(op.bounds[2], op.bounds[3]);
+        canvas->drawPath(path, paint);
+        canvas->restore();
+        break;
+      }
+      case 6:  // DrawTextRun; SkParagraph performs shaping and line breaking.
+        ShapeAndDrawText(canvas, op, Payload(data, op));
+        break;
+      case 7: {  // DrawImage
+        if (!image_resolver)
+          break;
+        sk_sp<SkImage> image = image_resolver.Run(Payload(data, op));
+        if (image) {
+          canvas->drawImageRect(image, bounds, SkSamplingOptions(), &paint);
+        }
+        break;
+      }
+      case 8: {  // PushLayer
+        paint.setAlphaf(std::clamp(op.values[1], 0.0f, 1.0f));
+        canvas->saveLayer(&bounds, &paint);
+        ++save_depth;
+        break;
+      }
+      case 9:  // PopLayer
+      case 11: // PopTransform
+      case 13: // PopClip
+        if (save_depth <= 0)
+          return false;
+        canvas->restore();
+        --save_depth;
+        break;
+      case 10: {  // PushTransform; UI-AI matrices are affine in the 2D plane.
+        SkMatrix matrix;
+        matrix.setAll(op.values[0], op.values[4], op.values[12],
+                      op.values[1], op.values[5], op.values[13],
+                      0.0f,          0.0f,          1.0f);
+        canvas->save();
+        canvas->concat(matrix);
+        ++save_depth;
+        break;
+      }
+      case 12: {  // PushClip
+        canvas->save();
+        const float radius = std::max(0.0f, op.values[0]);
+        if (radius > 0.0f) {
+          canvas->clipRRect(SkRRect::MakeRectXY(bounds, radius, radius));
+        } else {
+          canvas->clipRect(bounds);
+        }
+        ++save_depth;
+        break;
+      }
+      case 14: {  // BackdropBlur layer filter. The owning compositor may
+                 // promote this operation to a render-surface effect.
+        SkPaint filter_paint;
+        const float radius = std::max(0.0f, op.values[0]);
+        filter_paint.setImageFilter(
+            SkImageFilters::Blur(radius, radius, nullptr));
+        canvas->saveLayer(&bounds, &filter_paint);
+        ++save_depth;
+        break;
+      }
+      default:
+        return false;
+    }
+  }
+
+  if (save_depth != 0) {
+    while (save_depth-- > 0)
+      canvas->restore();
+    return false;
+  }
+  return true;
+}
+
+std::vector<uint8_t> UiaiPaintController::RenderToSkPdf(
+    base::span<const uint8_t> op_bytes,
+    base::span<const uint8_t> data,
+    float page_width_pt,
+    float page_height_pt,
+    const ImageResolver& image_resolver) const {
+  if (!std::isfinite(page_width_pt) || !std::isfinite(page_height_pt) ||
+      page_width_pt <= 0.0f || page_height_pt <= 0.0f) {
+    return {};
+  }
+
+  SkDynamicMemoryWStream stream;
+  std::unique_ptr<SkDocument> document = SkPDF::MakeDocument(&stream);
+  if (!document)
+    return {};
+
+  SkCanvas* canvas = document->beginPage(page_width_pt, page_height_pt);
+  if (!canvas)
+    return {};
+  if (!Replay(op_bytes, data, canvas, image_resolver)) {
+    document->abort();
+    return {};
+  }
+  document->endPage();
+  document->close();
+
+  sk_sp<SkData> pdf = stream.detachAsData();
+  if (!pdf || pdf->size() == 0)
+    return {};
+  const auto* begin = static_cast<const uint8_t*>(pdf->data());
+  return std::vector<uint8_t>(begin, begin + pdf->size());
+}
+
+}  // namespace uiai
