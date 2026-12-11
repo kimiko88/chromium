@@ -31,7 +31,7 @@ A caller should retain the Blink-rendered subtree whenever `ConversionReport` co
 
 `HybridScene` borrows the base SGBIN bytes and does not rewrite them. Base-node patches use `Replace`, `Hide` or an explicit ordered `InsertChildren` list. Runtime signal values are stored separately from the immutable signal table. Overlay slots use checked generations; exhausted slots are retired rather than wrapped.
 
-Updates report `SceneInvalidation::CompositorOnly` for compositor-only property changes and `SceneInvalidation::Layout` for geometry, text, structure or other layout-affecting changes. This metadata is ready for an adapter, but does not yet schedule Chromium compositor work.
+Updates report `SceneInvalidation::CompositorOnly` for compositor-only property changes and `SceneInvalidation::Layout` for geometry, text, structure or other layout-affecting changes. The JavaScript runtime batches these patches before the next Blink lifecycle update and hands serialized compositor/layout patches to a Blink callback. The final UI-AI renderer/compositor consumer is not yet implemented.
 
 ## JavaScript runtime
 
@@ -53,4 +53,4 @@ The GN target is `//components/ui_ai_lang:ui_ai_lang`. The Rust unit-test target
 
 The current change adds unit tests for the parser/type checker, cascade priority, margin/gap/pad lowering, state signals, BDS1 bounds and conversion, SGBIN validation and round trips, layout sizing, grid tracks and hybrid overlay/invalidation mutations. These tests are not claimed as passing until run in a configured Chromium build.
 
-The Blink bridge currently exports and diagnoses snapshots; it does not replace Blink's paint, hit-test, accessibility, input or compositor pipelines. GN generation, the CXX-generated target, the C++ component and the Rust unit tests remain unverified in a configured Chromium build.
+The Blink runtime supplement owns one scene runtime per LocalDOMWindow. For an active UI-AI surface, EventHandler routes mouse/touch hit-tests to the scene and the form-control hooks forward input/change/submit by converted id. ForceDeopt documents continue through Blink's normal DOM path. This work does not yet replace Blink's paint/compositing or accessibility pipeline; the scene patch callback still needs its concrete compositor consumer. GN generation, CXX bindings, the C++ component and Rust unit tests remain unverified in a configured Chromium build.
