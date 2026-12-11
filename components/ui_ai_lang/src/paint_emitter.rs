@@ -422,7 +422,7 @@ fn emit_draw_ops(
     signal_overrides: &[(u32, f32)],
 ) -> Result<(), PaintError> {
     let background = color_with_signals(view, index, PropertyKey::Background, signal_overrides);
-    let foreground = color_with_signals(view, index, PropertyKey::Color, signal_overrides).unwrap_or(0xff000000);
+    let foreground = color_with_signals(view, index, PropertyKey::Color, signal_overrides).unwrap_or(0x000000ff);
     let radius = number_with_signals(view, index, PropertyKey::Radius, signal_overrides).unwrap_or(0.0).max(0.0);
     if let Some(background) = background {
         let mut op = PaintOp::new(if radius > 0.0 {
@@ -467,7 +467,7 @@ fn emit_draw_ops(
         let mut op = PaintOp::new(PaintOpCode::DrawDropShadow);
         op.resource_id = u32::try_from(index).map_err(|_| PaintError::StreamTooLarge)?;
         op.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
-        op.color = 0x66000000;
+        op.color = 0x00000066;
         op.data_offset = offset;
         op.data_len = len;
         op.values[2] = 8.0;
@@ -599,7 +599,7 @@ mod tests {
         let mut card = SceneNode::new(NodeKind::Box);
         card.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(100.0)));
         card.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(60.0)));
-        card.set_property(Property::literal(PropertyKey::Background, PropertyValue::Rgba(0xff336699)));
+        card.set_property(Property::literal(PropertyKey::Background, PropertyValue::Rgba(0x336699ff)));
         card.set_property(Property::literal(PropertyKey::Radius, PropertyValue::F32(8.0)));
         let mut text = SceneNode::new(NodeKind::Text).with_payload("UI-AI");
         text.set_property(Property::literal(PropertyKey::FontSize, PropertyValue::F32(14.0)));
@@ -637,7 +637,7 @@ mod tests {
         }
         assert_eq!((layers, transforms, clips), (0, 0, 0));
         assert!(first.ops.iter().any(|op| op.code() == Some(PaintOpCode::DrawRoundedRect)
-            && op.color == 0xff336699));
+            && op.color == 0x336699ff));
         assert!(first.ops.iter().any(|op| op.code() == Some(PaintOpCode::DrawTextRun)));
     }
 
@@ -720,14 +720,14 @@ mod tests {
     #[test]
     fn paint_stream_reuses_allocations_after_clear() {
         let mut stream = PaintStream::with_capacity(8, 64);
-        stream.draw_drop_shadow([0.0, 0.0, 20.0, 20.0], 0xff000000, [1.0, 2.0], 4.0, 0.0)
+        stream.draw_drop_shadow([0.0, 0.0, 20.0, 20.0], 0x000000ff, [1.0, 2.0], 4.0, 0.0)
             .expect("shadow");
         let ops_ptr = stream.ops.as_ptr();
         let wire_ptr = stream.op_bytes.as_ptr();
         let data_ptr = stream.data.as_ptr();
         stream.clear();
         stream.draw_linear_gradient([0.0, 0.0, 10.0, 10.0], [0.0, 0.0], [10.0, 10.0],
-            0xff000000, 0xffffffff).expect("gradient");
+            0x000000ff, 0xffffffff).expect("gradient");
         assert_eq!(stream.ops.as_ptr(), ops_ptr);
         assert_eq!(stream.op_bytes.as_ptr(), wire_ptr);
         assert_eq!(stream.data.as_ptr(), data_ptr);
