@@ -105,6 +105,13 @@ mod ffi {
         fn runtime_dispatch_submit(runtime: &mut UiAiRuntime, node_idx: u32) -> Result<()>;
         fn runtime_commit_batch(runtime: &mut UiAiRuntime) -> Result<RuntimeFrameResult>;
         fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<RuntimePaintFrame>;
+        fn runtime_ax_tree_json(runtime: &UiAiRuntime) -> Result<String>;
+        fn runtime_autofill_forms_json(runtime: &UiAiRuntime) -> Result<String>;
+        fn runtime_handle_cdp_command(
+            runtime: &mut UiAiRuntime,
+            method: &str,
+            params_json: &str,
+        ) -> Result<String>;
         fn runtime_paint_generation(runtime: &UiAiRuntime) -> u64;
         fn runtime_update_viewport(
             runtime: &mut UiAiRuntime,
@@ -535,6 +542,32 @@ fn runtime_emit_paint(runtime: &UiAiRuntime) -> Result<ffi::RuntimePaintFrame, S
         content_height: root.height,
         generation: runtime.state.paint_generation(),
     })
+}
+
+fn runtime_ax_tree_json(runtime: &UiAiRuntime) -> Result<String, String> {
+    let projection = ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
+        .map_err(error_string)?;
+    let update = projection.build_ax_tree_update();
+    update.validate().map_err(error_string)?;
+    Ok(update.to_json())
+}
+
+fn runtime_autofill_forms_json(runtime: &UiAiRuntime) -> Result<String, String> {
+    let projection = ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
+        .map_err(error_string)?;
+    Ok(projection.extract_form_data_json())
+}
+
+fn runtime_handle_cdp_command(
+    runtime: &mut UiAiRuntime,
+    method: &str,
+    params_json: &str,
+) -> Result<String, String> {
+    let mut projection = ui_ai_lang::projections::ProjectionSnapshot::from_runtime(&runtime.state)
+        .map_err(error_string)?;
+    projection
+        .handle_cdp_command(method, params_json)
+        .map_err(error_string)
 }
 
 fn runtime_paint_generation(runtime: &UiAiRuntime) -> u64 {
