@@ -63,7 +63,9 @@ mod ffi {
         );
         fn policy_cache_encode(host: &EngineHost) -> Vec<u8>;
         fn policy_cache_load(host: &mut EngineHost, bytes: &[u8], now_ms: u64) -> Result<()>;
-        fn snapshot_sgbin(base_sgbin: &[u8]) -> Result<Vec<u8>>;
+        fn compile_native_source(source: &str) -> Result<Vec<u8>>;
+        fn validate_sgbin(bytes: &[u8]) -> bool;
+        fn snapshot_sgbin(effective_sgbin: &[u8]) -> Result<Vec<u8>>;
         fn emit_paint(
             sgbin: &[u8],
             viewport_width: f32,
@@ -213,8 +215,19 @@ fn policy_cache_load(
     Ok(())
 }
 
-fn snapshot_sgbin(base_sgbin: &[u8]) -> Result<Vec<u8>, String> {
-    let view = SceneGraphView::parse_zero_copy(base_sgbin)
+fn compile_native_source(source: &str) -> Result<Vec<u8>, String> {
+    let parsed = ui_ai_lang::parse_and_check(source)
+        .map_err(|error| format!("UI-AI source rejected: {error:?}"))?;
+    ui_ai_lang::sgbin_writer::write_sgbin(&parsed.document)
+        .map_err(|error| format!("SGBIN compilation failed: {error:?}"))
+}
+
+fn validate_sgbin(bytes: &[u8]) -> bool {
+    SceneGraphView::parse_zero_copy(bytes).is_ok()
+}
+
+fn snapshot_sgbin(effective_sgbin: &[u8]) -> Result<Vec<u8>, String> {
+    let view = SceneGraphView::parse_zero_copy(effective_sgbin)
         .map_err(|error| format!("{error:?}"))?;
     let scene = HybridScene::new(view);
     snapshot_hydrated_scene(&scene).map_err(|error| format!("{error:?}"))
