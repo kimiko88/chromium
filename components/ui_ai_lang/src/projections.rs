@@ -2162,9 +2162,9 @@ mod tests {
         root.set_property(Property::literal(PropertyKey::Width, PropertyValue::F32(120.0)));
         root.set_property(Property::literal(PropertyKey::Height, PropertyValue::F32(32.0)));
         root.set_property(Property::literal(PropertyKey::Disabled, PropertyValue::F32(1.0)));
-        root.set_property(Property::literal(PropertyKey::Condition, PropertyValue::String("0:focus".into())));
-        root.set_property(Property::literal(PropertyKey::Condition, PropertyValue::String("1:checked".into())));
-        root.set_property(Property::literal(PropertyKey::Condition, PropertyValue::String("2:invalid".into())));
+        root.props.push(Property::literal(PropertyKey::Condition, PropertyValue::String("0:focus".into())));
+        root.props.push(Property::literal(PropertyKey::Condition, PropertyValue::String("1:checked".into())));
+        root.props.push(Property::literal(PropertyKey::Condition, PropertyValue::String("2:invalid".into())));
         let mut doc = ResolvedDocument::new(root);
         for index in 0..3 {
             doc.signals.push(Signal {
