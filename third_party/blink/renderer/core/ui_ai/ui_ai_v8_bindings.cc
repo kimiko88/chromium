@@ -306,6 +306,18 @@ std::optional<uint32_t> UiAiV8Bindings::ResolveNodeId(const String& id) const {
   return static_cast<uint32_t>(index);
 }
 
+std::optional<uint32_t> UiAiV8Bindings::ResolveNodeByAttribute(
+    const String& name,
+    const String& value) const {
+  const std::string name_utf8 = name.Utf8();
+  const std::string value_utf8 = value.Utf8();
+  const int64_t index = ui_ai::runtime_resolve_unique_attribute(
+      *runtime_, ToRustStr(name_utf8), ToRustStr(value_utf8));
+  if (index < 0 || index > std::numeric_limits<uint32_t>::max())
+    return std::nullopt;
+  return static_cast<uint32_t>(index);
+}
+
 UiAiV8Bindings* UiAiV8Bindings::FromCallback(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   if (info.Data().IsEmpty() || !info.Data()->IsExternal())
